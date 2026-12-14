@@ -106,14 +106,8 @@ scripts/serve-nested.mjs serves dist/ under a nested subpath for testing
 The build uses relative asset paths (`base: './'`) and a single page without server-side
 routing, so it works from any repository subpath.
 
-The repository is not published and no remote is configured. To activate:
-
-1. Create a GitHub repository (your choice of visibility), then
-   `git remote add origin <url>` and push to `main`.
-2. In the repository, go to **Settings → Pages → Build and deployment → Source** and choose
-   **GitHub Actions**.
-3. The workflow `.github/workflows/pages.yml` runs unit tests, builds, runs the browser tests
-   against the build, and deploys `dist/`. The site appears at
-   `https://<owner>.github.io/<repo>/`.
+Live: <https://dgarver.github.io/archive-alder-ridge/>. Every push to `main` runs
+`.github/workflows/pages.yml`. That workflow runs the unit tests, builds, runs the browser
+tests against the build and deploys `dist/`. Pages is set to **Source: GitHub Actions**.
 
 Any other static host works too. Upload the contents of `dist/`.
