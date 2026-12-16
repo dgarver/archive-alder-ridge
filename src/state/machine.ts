@@ -1,17 +1,20 @@
-import { type EmailCopy, type Plan, type Run, defaultPlan, testSizeOptions } from '../domain/calc';
+import { type EmailCopy, type Plan, type Run, audienceFor, availableFor, defaultPlan, orderIds, testSizeOf } from '../domain/calc';
 import type { ChannelId, Fixture, OfferId } from '../domain/fixture';
 import { checkExpand, checkLaunch, evaluateReadiness, planProblems } from '../domain/guards';
 
 /**
- * One reducer, explicit stages for the featured case:
+ * One reducer, explicit stages for this week’s campaign:
  * new → investigating → ready | blocked → review → pending → approved → running → measured
- * `view` decides whether the dashboard or the case is on screen; it never changes the stage.
+ * `view` decides whether the dashboard or the campaign is on screen; it never changes the stage.
  * Transitions are enforced here; buttons only mirror what the reducer allows.
  */
 export type Stage = 'new' | 'investigating' | 'ready' | 'blocked' | 'review' | 'pending' | 'approved' | 'running' | 'measured';
 export const STAGES: Stage[] = ['new', 'investigating', 'ready', 'blocked', 'review', 'pending', 'approved', 'running', 'measured'];
 
-export type Role = 'Growth manager' | 'Brand reviewer (simulated)' | 'Agent (simulated)' | 'System';
+/** Stages in which the item selection can still change. */
+export const SELECTION_STAGES: Stage[] = ['new', 'investigating', 'ready', 'blocked', 'review'];
+
+export type Role = 'Growth manager' | 'Approver (simulated)' | 'Agent (simulated)' | 'System';
 
 export interface LogEntry {
   at: number; // simulated minutes from the start of day 0
@@ -21,7 +24,7 @@ export interface LogEntry {
 }
 
 export interface DemoState {
-  schema: 2;
+  schema: 3;
   epoch: number;
   runId: number | null;
   introOpen: boolean;
@@ -47,12 +50,14 @@ export type Action =
   | { type: 'OPEN_INTRO' }
   | { type: 'OPEN_CASE' }
   | { type: 'GO_DASHBOARD' }
+  | { type: 'TOGGLE_ITEM'; id: string }
+  | { type: 'SET_ITEMS'; ids: string[] }
   | { type: 'INVESTIGATION_COMPLETE'; runId: number }
   | { type: 'REVIEW_PLAN' }
   | { type: 'TOGGLE_OFFER'; id: OfferId }
   | { type: 'SET_WEIGHT'; id: OfferId; weight: number }
   | { type: 'TOGGLE_CHANNEL'; id: ChannelId }
-  | { type: 'SET_TEST_SIZE'; owners: number }
+  | { type: 'SET_TEST_SHARE'; share: number }
   | { type: 'EDIT_EMAIL'; id: OfferId; copy: EmailCopy }
   | { type: 'RESET_EMAIL'; id: OfferId }
   | { type: 'REQUEST_APPROVAL' }
@@ -74,7 +79,7 @@ export const RESULTS_DAY = 45;
 export function initialState(f: Fixture, epoch = 0): DemoState {
   const plan = defaultPlan(f);
   return {
-    schema: 2,
+    schema: 3,
     epoch,
     runId: null,
     introOpen: true,
@@ -84,7 +89,7 @@ export function initialState(f: Fixture, epoch = 0): DemoState {
     proposalVersion: 1,
     submittedPlan: null,
     approvals: { audience: false, offer: false },
-    reviewerMax: maxOption(f),
+    reviewerMax: availableFor(f, plan.items),
     approvedVersion: null,
     approvedMax: null,
     sendCount: 0,
@@ -96,12 +101,17 @@ export function initialState(f: Fixture, epoch = 0): DemoState {
   };
 }
 
-const maxOption = (f: Fixture) => testSizeOptions(f)[testSizeOptions(f).length - 1].owners;
 const fmt = (n: number) => n.toLocaleString('en-US');
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** The approver can allow the starting size, half of the available owners, or all of them. */
+export function reviewerOptions(f: Fixture, plan: Plan): number[] {
+  const start = testSizeOf(f, plan);
+  const all = availableFor(f, plan.items);
+  return [...new Set([start, Math.round(all / 2), all])].filter((n) => n >= start).sort((a, b) => a - b);
+}
 
 export function makeReducer(f: Fixture) {
-  const sizes = testSizeOptions(f).map((o) => o.owners);
-
   return function reducer(state: DemoState, action: Action): DemoState {
     const log = (s: DemoState, role: Role, text: string, advance = 1): DemoState => ({
       ...s,
@@ -109,6 +119,16 @@ export function makeReducer(f: Fixture) {
       log: [...s.log, { at: s.clock + advance, role, version: s.proposalVersion, text }],
     });
     const editPlan = (fn: (p: Plan) => Plan): DemoState => (state.stage === 'review' ? { ...state, plan: fn(state.plan), notice: null } : state);
+
+    const setItems = (ids: string[]): DemoState => {
+      if (!SELECTION_STAGES.includes(state.stage)) return state;
+      const items = orderIds(f, ids);
+      let next: DemoState = { ...state, plan: { ...state.plan, items }, notice: null };
+      if (state.stage === 'ready' || state.stage === 'blocked') {
+        next = { ...next, stage: evaluateReadiness(f, items).kind === 'ready' ? 'ready' : 'blocked' };
+      }
+      return next;
+    };
 
     switch (action.type) {
       case 'CLOSE_INTRO':
@@ -119,16 +139,28 @@ export function makeReducer(f: Fixture) {
       case 'GO_DASHBOARD':
         return { ...state, view: 'dashboard', notice: null };
 
+      case 'TOGGLE_ITEM': {
+        const has = state.plan.items.includes(action.id);
+        return setItems(has ? state.plan.items.filter((i) => i !== action.id) : [...state.plan.items, action.id]);
+      }
+      case 'SET_ITEMS':
+        return setItems(action.ids);
+
       case 'OPEN_CASE': {
         if (state.stage !== 'new') return { ...state, view: 'case' };
+        if (!state.plan.items.length) return { ...state, notice: 'Choose at least one item to investigate.' };
         const runId = state.epoch * 1000 + state.log.length + 1;
-        return log({ ...state, view: 'case', stage: 'investigating', runId }, 'Growth manager', 'Opened the Alder Ridge insulated jacket opportunity.');
+        return log(
+          { ...state, view: 'case', stage: 'investigating', runId, notice: null },
+          'Growth manager',
+          `Opened an investigation into ${plural(state.plan.items.length, 'item')}.`,
+        );
       }
 
       case 'INVESTIGATION_COMPLETE': {
         // A stale timer (for example from before a reset) can never resurrect an old result.
         if (state.stage !== 'investigating' || action.runId !== state.runId) return state;
-        const ready = evaluateReadiness(f).kind === 'ready';
+        const ready = evaluateReadiness(f, state.plan.items).kind === 'ready';
         return log(
           { ...state, stage: ready ? 'ready' : 'blocked' },
           'Agent (simulated)',
@@ -149,9 +181,10 @@ export function makeReducer(f: Fixture) {
       }
       case 'TOGGLE_CHANNEL':
         return editPlan((p) => ({ ...p, channels: { ...p.channels, [action.id]: !p.channels[action.id] } }));
-      case 'SET_TEST_SIZE':
-        if (!sizes.includes(action.owners)) return state;
-        return editPlan((p) => ({ ...p, testSize: action.owners }));
+      case 'SET_TEST_SHARE': {
+        if (!Number.isFinite(action.share) || action.share <= 0 || action.share > 1) return state;
+        return editPlan((p) => ({ ...p, testShare: action.share }));
+      }
       case 'EDIT_EMAIL':
         return editPlan((p) => ({ ...p, emails: { ...p.emails, [action.id]: action.copy } }));
       case 'RESET_EMAIL':
@@ -167,7 +200,7 @@ export function makeReducer(f: Fixture) {
         if (problems.length) return { ...state, notice: problems[0] };
         const serialized = JSON.stringify(state.plan);
         const version = state.submittedPlan !== null && state.submittedPlan !== serialized ? state.proposalVersion + 1 : state.proposalVersion;
-        const reviewerMax = Math.max(state.plan.testSize, maxOption(f));
+        const options = reviewerOptions(f, state.plan);
         return log(
           {
             ...state,
@@ -175,13 +208,13 @@ export function makeReducer(f: Fixture) {
             proposalVersion: version,
             submittedPlan: serialized,
             approvals: { audience: false, offer: false },
-            reviewerMax,
+            reviewerMax: options[options.length - 1],
             approvedVersion: null,
             approvedMax: null,
             notice: null,
           },
           'Growth manager',
-          `Requested brand approval for proposal v${version}. No one was contacted.`,
+          `Requested approval for proposal v${version}. No one was contacted.`,
           6,
         );
       }
@@ -191,15 +224,15 @@ export function makeReducer(f: Fixture) {
         return { ...state, approvals: { ...state.approvals, [action.field]: action.value } };
 
       case 'SET_REVIEWER_MAX':
-        if (state.stage !== 'pending' || !sizes.includes(action.owners) || action.owners < state.plan.testSize) return state;
+        if (state.stage !== 'pending' || !reviewerOptions(f, state.plan).includes(action.owners)) return state;
         return { ...state, reviewerMax: action.owners };
 
       case 'APPROVE':
         if (state.stage !== 'pending' || !state.approvals.audience || !state.approvals.offer) return state;
         return log(
           { ...state, stage: 'approved', approvedVersion: state.proposalVersion, approvedMax: state.reviewerMax },
-          'Brand reviewer (simulated)',
-          `Approved v${state.proposalVersion}: start with ${fmt(state.plan.testSize)} owners, up to ${fmt(state.reviewerMax)}.`,
+          'Approver (simulated)',
+          `Approved v${state.proposalVersion}: start with ${fmt(testSizeOf(f, state.plan))} owners, up to ${fmt(state.reviewerMax)}.`,
           42,
         );
 
@@ -207,7 +240,7 @@ export function makeReducer(f: Fixture) {
         if (state.stage !== 'pending') return state;
         return log(
           { ...state, stage: 'review', approvals: { audience: false, offer: false }, approvedVersion: null, approvedMax: null },
-          'Brand reviewer (simulated)',
+          'Approver (simulated)',
           `Returned v${state.proposalVersion} for revision.`,
           18,
         );
@@ -229,9 +262,9 @@ export function makeReducer(f: Fixture) {
                 approvedMax: state.approvedMax,
                 sendCount: state.sendCount,
               })
-            : ({ ok: false, reason: state.sendCount > 0 ? 'A send is already recorded for this proposal.' : 'Brand approval is missing.' } as const);
+            : ({ ok: false, reason: state.sendCount > 0 ? 'A send is already recorded for this proposal.' : 'Approval is missing.' } as const);
         if (!check.ok) return log({ ...state, notice: `Launch rejected. ${check.reason}` }, 'System', `Launch rejected. ${check.reason}`, 0);
-        const owners = state.plan.testSize;
+        const owners = testSizeOf(f, state.plan);
         let next = log(
           {
             ...state,
@@ -242,7 +275,7 @@ export function makeReducer(f: Fixture) {
             notice: null,
           },
           'Growth manager',
-          `Launched v${state.proposalVersion} to ${fmt(owners)} owners. ${fmt(f.case.audience.holdout)} held out.`,
+          `Launched v${state.proposalVersion} to ${fmt(owners)} owners. ${fmt(audienceFor(f, state.plan.items).holdout)} held out.`,
           5,
         );
         next = { ...next, clock: SNAPSHOT_DAY * DAY + 9 * 60 };
@@ -296,9 +329,11 @@ export function formatClock(minutes: number): string {
 export function hydrate(f: Fixture, raw: unknown): DemoState | null {
   if (!raw || typeof raw !== 'object') return null;
   const s = raw as Partial<DemoState>;
-  if (s.schema !== 2 || !STAGES.includes(s.stage as Stage)) return null;
+  if (s.schema !== 3 || !STAGES.includes(s.stage as Stage)) return null;
   if (s.view !== 'dashboard' && s.view !== 'case') return null;
-  if (!s.plan || typeof s.proposalVersion !== 'number' || typeof s.sendCount !== 'number' || !Array.isArray(s.log)) return null;
+  if (!s.plan || !Array.isArray(s.plan.items) || typeof s.plan.testShare !== 'number') return null;
+  if (s.plan.items.some((id) => !f.items.some((i) => i.id === id))) return null;
+  if (typeof s.proposalVersion !== 'number' || typeof s.sendCount !== 'number' || !Array.isArray(s.log)) return null;
   if ((s.stage === 'running' || s.stage === 'measured') && (s.sendRecords !== 1 || !s.run)) return null;
   return { ...initialState(f), ...s } as DemoState;
 }

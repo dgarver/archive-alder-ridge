@@ -4,9 +4,9 @@ import { Decision } from './components/Decision';
 import { IntroDialog } from './components/Intro';
 import { ItemArt } from './components/ItemArt';
 import { ApprovalPanel, InvestigationPanel, PlanPanel, ResultsPanel, TestPanel } from './components/Panels';
-import { num } from './domain/calc';
+import { audienceFor, demandFor, itemsFor, num, portfolio } from './domain/calc';
 import { FIXTURE as F } from './domain/fixture';
-import { formatClock, type Stage } from './state/machine';
+import { SELECTION_STAGES, formatClock, type Action, type DemoState, type Stage } from './state/machine';
 import { useDemo } from './state/useDemo';
 
 type Tab = 'investigation' | 'plan' | 'approval' | 'test' | 'results';
@@ -14,7 +14,7 @@ type Tab = 'investigation' | 'plan' | 'approval' | 'test' | 'results';
 const TAB_LABEL: Record<Tab, string> = {
   investigation: 'Investigation',
   plan: 'Trade-in plan',
-  approval: 'Brand approval',
+  approval: 'Approval',
   test: 'Day 5',
   results: 'Day 45 results',
 };
@@ -33,8 +33,6 @@ function reachedTabs(stage: Stage): Tab[] {
   return tabs;
 }
 const tabForStage = (stage: Stage): Tab => reachedTabs(stage).slice(-1)[0];
-
-const featured = F.opportunities.find((o) => o.walkthrough)!;
 
 export default function App() {
   const { state, dispatch, revealed } = useDemo();
@@ -61,7 +59,9 @@ export default function App() {
       <IntroDialog open={state.introOpen} onClose={() => dispatch({ type: 'CLOSE_INTRO' })} />
       <header className="topbar">
         <nav className="crumbs" aria-label="Breadcrumb">
-          <span className="crumb-root">Growth agent</span>
+          <span className="crumb-root">{F.brand}</span>
+          <span className="sep" aria-hidden="true">/</span>
+          <span className="crumb-plain">Growth agents</span>
           <span className="sep" aria-hidden="true">/</span>
           {inCase ? (
             <button className="link-button crumb" onClick={() => dispatch({ type: 'GO_DASHBOARD' })}>
@@ -76,7 +76,7 @@ export default function App() {
             <>
               <span className="sep" aria-hidden="true">/</span>
               <span className="crumb current" aria-current="page">
-                {featured.brand} jacket
+                Week of {F.agent.week}
               </span>
             </>
           )}
@@ -97,32 +97,13 @@ export default function App() {
 
       <main>
         {!inCase ? (
-          <Dashboard stage={state.stage} onOpen={() => dispatch({ type: 'OPEN_CASE' })} />
+          <Dashboard state={state} dispatch={dispatch} />
         ) : (
           <>
-            <section className="case" aria-label="Opportunity">
-              <ItemArt kind={featured.art} color={featured.color} label={`${featured.brand} ${featured.item}`} className="case-art" />
-              <div className="case-title">
-                <p className="eyebrow">
-                  {featured.brand} · Sizes {featured.sizes}
-                </p>
-                <h1>{featured.item}</h1>
-              </div>
-              <ul className="metrics">
-                <li>
-                  <span className="metric-value">{num(F.case.opening.unmatchedSessions)}</span>
-                  <span className="metric-label">sessions couldn’t find their size, 30 days</span>
-                </li>
-                <li>
-                  <span className="metric-value">{F.case.opening.availableUnits}</span>
-                  <span className="metric-label">listed now</span>
-                </li>
-              </ul>
-            </section>
-
+            <CaseBand state={state} dispatch={dispatch} />
             <div className="workspace">
               <div className="work">
-                <nav className="tabs" aria-label="Case sections">
+                <nav className="tabs" aria-label="Campaign sections">
                   {tabs.map((t) => (
                     <button key={t} className={t === active ? 'tab on' : 'tab'} aria-current={t === active ? 'step' : undefined} onClick={() => setTab(t)}>
                       {TAB_LABEL[t]}
@@ -130,7 +111,7 @@ export default function App() {
                   ))}
                 </nav>
                 <div className="panel">
-                  {active === 'investigation' && <InvestigationPanel revealed={revealed} />}
+                  {active === 'investigation' && <InvestigationPanel revealed={revealed} items={state.plan.items} />}
                   {active === 'plan' && <PlanPanel state={state} dispatch={dispatch} />}
                   {active === 'approval' && <ApprovalPanel state={state} />}
                   {active === 'test' && <TestPanel state={state} dispatch={dispatch} />}
@@ -143,9 +124,94 @@ export default function App() {
         )}
       </main>
       <footer className="foot">
-        Demo · Synthetic data. All brands are fictional. The agent, the brand reviewer, the messages and the results are simulated. Nothing is sent or
-        connected to a live system.
+        Demo · Synthetic data. {F.brand} is fictional. The agent, the approver, the messages and the results are simulated. Nothing is sent or connected to a
+        live system.
       </footer>
     </div>
+  );
+}
+
+function CaseBand({ state, dispatch }: { state: DemoState; dispatch: (a: Action) => void }) {
+  const ids = state.plan.items;
+  const items = itemsFor(F, ids);
+  const d = demandFor(F, ids);
+  const aud = audienceFor(F, ids);
+  const shown = items.slice(0, 7);
+  return (
+    <section className="case" aria-label="Campaign">
+      <div className="case-title">
+        <p className="eyebrow">Week of {F.agent.week} · Trade-in campaign</p>
+        <h1>
+          {ids.length} item{ids.length === 1 ? '' : 's'} with more demand than supply
+        </h1>
+        <div className="case-items">
+          <span className="thumbs" aria-hidden="true">
+            {shown.map((i) => (
+              <ItemArt key={i.id} kind={i.art} color={i.color} label="" className="thumb" />
+            ))}
+            {items.length > shown.length && <span className="thumb more">+{items.length - shown.length}</span>}
+          </span>
+          <ItemPicker state={state} dispatch={dispatch} />
+        </div>
+      </div>
+      <ul className="metrics">
+        <li>
+          <span className="metric-value">{num(d.last30)}</span>
+          <span className="metric-label">shoppers couldn’t find their size, 30 days</span>
+        </li>
+        <li>
+          <span className="metric-value">{num(d.listedNow)}</span>
+          <span className="metric-label">listed now</span>
+        </li>
+        <li>
+          <span className="metric-value">{num(aud.eligible)}</span>
+          <span className="metric-label">past buyers you can ask</span>
+        </li>
+      </ul>
+    </section>
+  );
+}
+
+/** Multi-select filter for the items in the campaign. Locked once the plan is out for approval. */
+function ItemPicker({ state, dispatch }: { state: DemoState; dispatch: (a: Action) => void }) {
+  const p = portfolio(F);
+  const locked = !SELECTION_STAGES.includes(state.stage);
+  const selected = state.plan.items;
+  const groups = [
+    { label: 'Above the cut line', rows: p.rows.filter((r) => r.recommended) },
+    { label: 'Below the cut line', rows: p.rows.filter((r) => !r.recommended) },
+  ];
+  return (
+    <details className="picker">
+      <summary>
+        Items: {selected.length} selected <span aria-hidden="true">▾</span>
+      </summary>
+      <div className="picker-panel">
+        {locked ? (
+          <p className="small muted">Locked: proposal v{state.proposalVersion} covers these items. Revise the plan to change them.</p>
+        ) : (
+          <p className="picker-actions">
+            <button className="link-button small" onClick={() => dispatch({ type: 'SET_ITEMS', ids: p.recommendedIds })}>
+              Select recommended
+            </button>
+            <button className="link-button small" onClick={() => dispatch({ type: 'SET_ITEMS', ids: [] })}>
+              Clear
+            </button>
+          </p>
+        )}
+        {groups.map((g) => (
+          <fieldset key={g.label} disabled={locked}>
+            <legend>{g.label}</legend>
+            {g.rows.map((r) => (
+              <label key={r.item.id} className="picker-row">
+                <input type="checkbox" checked={selected.includes(r.item.id)} onChange={() => dispatch({ type: 'TOGGLE_ITEM', id: r.item.id })} />
+                <span>{r.item.name}</span>
+                <span className="muted small">{r.item.sizes}</span>
+              </label>
+            ))}
+          </fieldset>
+        ))}
+      </div>
+    </details>
   );
 }

@@ -44,17 +44,36 @@ test('no overlap or clipping at any stage', async ({ page }, info) => {
   await shot('0-intro', false);
   await click('Start the demo');
   await shot('1-dashboard');
-  await click('Open investigation');
+  await page.mouse.wheel(0, 600);
+  await shot('1b-dashboard-scrolled');
+  await page.mouse.wheel(0, 1400);
+  await shot('1c-dashboard-cut');
+  await page.getByRole('button', { name: /^Past runs/ }).click();
+  await shot('1d-past-runs');
+  await page.getByRole('button', { name: /^This week/ }).click();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await click('Investigate these 12 items');
   await shot('2-investigation');
   await page.mouse.wheel(0, 700);
   await shot('2b-investigation-scrolled');
+  await page.mouse.wheel(0, 900);
+  await shot('2c-investigation-items');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.locator('.picker summary').click();
+  await shot('2d-item-filter', false);
+  await page.locator('.picker summary').click();
   await click('Review trade-in plans');
   await page.locator('.offer-card').filter({ hasText: '$20 bonus' }).getByRole('checkbox').check();
   await shot('3-plan');
   await page.mouse.wheel(0, 900);
   await shot('3b-plan-scrolled');
+  await page.mouse.wheel(0, 900);
+  await shot('3c-plan-email');
   await page.locator('.offer-card').filter({ hasText: '$20 bonus' }).getByRole('checkbox').uncheck();
-  await click('Request brand approval');
+  await click('Send me a test email');
+  await shot('3d-test-email', false);
+  await page.keyboard.press('Escape');
+  await click('Request approval');
   await shot('4-pending');
   await page.getByRole('checkbox', { name: /audience/ }).check();
   await page.getByRole('checkbox', { name: /offer/ }).check();
@@ -66,8 +85,9 @@ test('no overlap or clipping at any stage', async ({ page }, info) => {
   await shot('6b-day5-scrolled');
   await click(/^Expand to/);
   await click('View day 45 results');
-  await page.locator('.log summary').click();
   await shot('7-results');
+  await page.mouse.wheel(0, 700);
+  await shot('7b-results-scrolled');
 });
 
 test('primary action is visible without scrolling on the laptop viewport', async ({ page }, info) => {
@@ -75,7 +95,7 @@ test('primary action is visible without scrolling on the laptop viewport', async
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('./');
   await page.getByRole('button', { name: 'Start the demo' }).click();
-  for (const name of ['Open investigation', 'Review trade-in plans', 'Request brand approval']) {
+  for (const name of ['Investigate these 12 items', 'Review trade-in plans', 'Request approval']) {
     const b = page.getByRole('button', { name, exact: true });
     await expect(b).toBeInViewport();
     await b.click();

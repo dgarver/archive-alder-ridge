@@ -1,18 +1,25 @@
-import type { ChannelId, Fixture, Offer, OfferId } from './fixture';
+import type { Category, ChannelId, Fixture, Item, Offer, OfferId } from './fixture';
 
-/** Shared calculations. Every number shown on screen is derived here from the fixture. */
+/**
+ * Shared calculations. Every number shown on screen is derived here from the fixture.
+ * Internally values stay fractional across items; they are rounded only for display.
+ */
 
 /* ------------------------------------------------------------------ plan types */
 
 export interface EmailCopy {
   subject: string;
   body: string;
+  button: string;
 }
 
 export interface Plan {
+  /** Item ids in the campaign. */
+  items: string[];
   offers: Record<OfferId, { included: boolean; weight: number }>;
   channels: Record<ChannelId, boolean>;
-  testSize: number;
+  /** Share of the available owners (of the selected items) to start with. */
+  testShare: number;
   emails: Partial<Record<OfferId, EmailCopy>>;
 }
 
@@ -24,83 +31,201 @@ export interface Run {
 
 /* -------------------------------------------------------------- formatting */
 
-export const usd = (n: number, digits = 0) =>
-  (n < 0 ? '−' : '') + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-export const signedUsd = (n: number, digits = 0) => (n > 0 ? '+' : '') + usd(n, digits);
+export const usd = (n: number, digits = 0) => {
+  const r = Number(n.toFixed(digits));
+  return (r < 0 ? '−' : '') + '$' + Math.abs(r).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+};
+export const signedUsd = (n: number, digits = 0) => (Number(n.toFixed(digits)) > 0 ? '+' : '') + usd(n, digits);
 export const num = (n: number) => Math.round(n).toLocaleString('en-US');
 export const pct = (n: number, digits = 0) => `${(n * 100).toFixed(digits)}%`;
+export const compactUsd = (n: number) => {
+  const a = Math.abs(n);
+  const s = a >= 1000 ? `$${(a / 1000).toFixed(a >= 10000 ? 0 : 1)}k` : `$${Math.round(a)}`;
+  return (n < 0 ? '−' : '') + s;
+};
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
-/* ---------------------------------------------------------------- evidence */
+/* ------------------------------------------------------------------ items */
 
-export function demandSummary(f: Fixture) {
-  const d = f.case.demand;
-  const s = d.unmatchedSessions;
-  const last30 = sum(s.slice(-4));
-  const prior30 = sum(s.slice(-8, -4));
-  const projectedSessions = sum(d.projectedSessions);
-  const projectedSupply = sum(f.case.supply.projectedNewListings);
-  const supplyLast4 = sum(f.case.supply.newListings.slice(-4));
-  const supplyPrior4 = sum(f.case.supply.newListings.slice(-8, -4));
-  const unmetJackets = Math.round(projectedSessions * d.sessionToSaleRate) - projectedSupply;
+export const itemById = (f: Fixture, id: string): Item => {
+  const it = f.items.find((i) => i.id === id);
+  if (!it) throw new Error(`Unknown item ${id}`);
+  return it;
+};
+export const categoryOf = (f: Fixture, item: Item): Category => f.categories.find((c) => c.id === item.category)!;
+export const itemsFor = (f: Fixture, ids: string[]) => f.items.filter((i) => ids.includes(i.id));
+
+function seedOf(id: string) {
+  let h = 7;
+  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) % 9973;
+  return h / 9973;
+}
+
+/** Weekly series for an item: authored for the featured jacket, generated from its parameters otherwise. */
+export function itemSeries(f: Fixture, item: Item) {
+  if (item.series) return item.series;
+  const n = f.weeks.length;
+  const seed = seedOf(item.id) * 6.28;
+  const { now, growth, outlook } = item.demand;
+  const sessions = Array.from({ length: n }, (_, k) => {
+    const wiggle = k === n - 1 ? 0 : 0.05 * Math.sin(1.3 * k + seed);
+    return Math.round(now * Math.pow(growth, (k - (n - 1)) / (n - 1)) * (1 + wiggle));
+  });
+  const projectedSessions = f.projectionWeeks.map((_, j) => {
+    const step = j + 1;
+    const trend = outlook === 'rise' ? 1 + 0.04 * step : outlook === 'fall' ? 1 - 0.09 * step : 1 + 0.02 * Math.sin(step + seed) - 0.01 * step;
+    return Math.max(0, Math.round(now * trend));
+  });
+  const { start, now: sNow } = item.supply;
+  const listings = Array.from({ length: n }, (_, k) => Math.max(0, Math.round(start + ((sNow - start) * k) / (n - 1) + 0.6 * Math.sin(2.1 * k + seed))));
+  listings[n - 1] = sNow;
+  const projectedListings = f.projectionWeeks.map((_, j) => Math.max(0, Math.round(sNow + 0.6 * Math.sin(1.7 * j + seed))));
+  return { sessions, projectedSessions, listings, projectedListings };
+}
+
+export function itemDemand(f: Fixture, item: Item) {
+  const s = itemSeries(f, item);
+  const last30 = sum(s.sessions.slice(-4));
+  const prior30 = sum(s.sessions.slice(-8, -4));
+  const projectedSessions = sum(s.projectedSessions);
+  const projectedSupply = sum(s.projectedListings);
   return {
     last30,
     prior30,
     changePct: Math.round(((last30 - prior30) / prior30) * 100),
+    recent8: s.sessions.slice(-8),
     projectedSessions,
     projectedSupply,
-    supplyLast4,
-    supplyPrior4,
-    unmetJackets,
-    projectionTrend: d.projectedSessions[d.projectedSessions.length - 1] >= s[s.length - 1] * 0.9 ? 'holding' : 'falling',
+    unmet: Math.max(0, Math.round(projectedSessions * f.demand.sessionToSaleRate) - projectedSupply),
   };
 }
 
-export function qualificationSummary(f: Fixture) {
-  const q = f.case.qualification;
-  const rejected = q.submitted - q.accepted;
-  const cosmetic = sum(q.reasons.filter((r) => r.cosmetic).map((r) => r.count));
-  // Scale the cosmetic rejections in the window down to the remaining selling days.
-  const recoverableThisSeason = Math.round((cosmetic * f.case.season.sellingDaysRemaining) / q.windowDays);
-  return { ...q, rejected, rejectRate: rejected / q.submitted, cosmetic, recoverableThisSeason };
-}
-
-export function audienceWaterfall(f: Fixture) {
-  const a = f.case.audience;
-  let remaining = a.matchingPastBuyers;
-  const steps = a.exclusions.map((ex) => {
-    const removed = Math.min(ex.count, remaining);
+export function itemAudience(f: Fixture, item: Item) {
+  let remaining = item.buyers;
+  const steps = f.audience.exclusions.map((ex) => {
+    const removed = Math.min(Math.round(item.buyers * ex.share), remaining);
     remaining -= removed;
     return { label: ex.label, removed, remaining };
   });
   const eligible = remaining;
-  const available = eligible - a.holdout;
-  return { start: a.matchingPastBuyers, steps, eligible, holdout: a.holdout, available };
+  const holdout = Math.round(eligible * f.audience.holdoutShare);
+  return { start: item.buyers, steps, eligible, holdout, available: eligible - holdout };
 }
 
-export function testSizeOptions(f: Fixture) {
-  const available = audienceWaterfall(f).available;
-  return [0.25, 0.5, 1].map((share) => ({ share, owners: Math.round(available * share) }));
+export function itemTiming(f: Fixture, item: Item) {
+  const s = f.season;
+  const pathDays = round1(s.claimDays + s.shippingIntakeDays + item.medianDaysToSale);
+  return { pathDays, sellingDaysRemaining: item.sellingDaysRemaining, fits: pathDays <= item.sellingDaysRemaining };
 }
 
-export function timeline(f: Fixture) {
-  const s = f.case.season;
-  const typicalDays = round1(s.claimDays + s.shippingIntakeDays + f.case.opening.medianDaysToSale);
-  return { typicalDays, sellingDaysRemaining: s.sellingDaysRemaining, fits: typicalDays <= s.sellingDaysRemaining };
+export const standardCredit = (f: Fixture, item: Item) => Math.round(item.price * f.economics.standardCreditShare);
+export const offerById = (f: Fixture, id: OfferId) => f.offers.find((o) => o.id === id)!;
+export const creditFor = (f: Fixture, item: Item, o: Offer) => standardCredit(f, item) + o.bonus;
+
+function seasonFactor(f: Fixture, item: Item) {
+  return itemTiming(f, item).fits ? 1 : f.economics.offSeasonSellFactor;
+}
+
+/** brand contribution = sold × price × (1 − Archive fee) − accepted × (credit + handling) − unsold × carrying */
+export function contribution(f: Fixture, item: Item, accepted: number, sold: number, credit: number) {
+  const e = f.economics;
+  return sold * item.price * (1 - e.archiveFeeRate) - accepted * (credit + e.handlingPerAccepted) - (accepted - sold) * e.carryingPerUnsold;
+}
+
+/* --------------------------------------------------------------- the set */
+
+export function audienceFor(f: Fixture, ids: string[]) {
+  const per = itemsFor(f, ids).map((i) => itemAudience(f, i));
+  const start = sum(per.map((a) => a.start));
+  let remaining = start;
+  const steps = f.audience.exclusions.map((ex, k) => {
+    const removed = sum(per.map((a) => a.steps[k].removed));
+    remaining -= removed;
+    return { label: ex.label, removed, remaining };
+  });
+  return {
+    start,
+    steps,
+    eligible: sum(per.map((a) => a.eligible)),
+    holdout: sum(per.map((a) => a.holdout)),
+    available: sum(per.map((a) => a.available)),
+  };
+}
+
+export function demandFor(f: Fixture, ids: string[]) {
+  const items = itemsFor(f, ids);
+  const n = f.weeks.length;
+  const m = f.projectionWeeks.length;
+  const series = items.map((i) => ({ item: i, s: itemSeries(f, i), d: itemDemand(f, i) }));
+  const byCategory = f.categories
+    .map((c) => {
+      const mine = series.filter((x) => x.item.category === c.id);
+      return {
+        id: c.id,
+        label: c.label,
+        color: c.color,
+        actual: Array.from({ length: n }, (_, k) => sum(mine.map((x) => x.s.sessions[k]))),
+        projected: Array.from({ length: m }, (_, k) => sum(mine.map((x) => x.s.projectedSessions[k]))),
+        count: mine.length,
+      };
+    })
+    .filter((c) => c.count > 0);
+  const listings = Array.from({ length: n }, (_, k) => sum(series.map((x) => x.s.listings[k])));
+  const projectedListings = Array.from({ length: m }, (_, k) => sum(series.map((x) => x.s.projectedListings[k])));
+  const last30 = sum(series.map((x) => x.d.last30));
+  const prior30 = sum(series.map((x) => x.d.prior30));
+  const sold = sum(items.map((i) => i.comparableSold));
+  return {
+    count: items.length,
+    byCategory,
+    listings,
+    projectedListings,
+    last30,
+    prior30,
+    changePct: prior30 ? Math.round(((last30 - prior30) / prior30) * 100) : 0,
+    listedNow: sum(items.map((i) => i.listedNow)),
+    projectedSessions: sum(series.map((x) => x.d.projectedSessions)),
+    projectedSupply: sum(series.map((x) => x.d.projectedSupply)),
+    unmet: sum(series.map((x) => x.d.unmet)),
+    supplyLast4: sum(listings.slice(-4)),
+    supplyPrior4: sum(listings.slice(-8, -4)),
+    /** Median time to sale, weighted by comparable sales. */
+    daysToSale: sold ? round1(sum(items.map((i) => i.medianDaysToSale * i.comparableSold)) / sold) : 0,
+    comparableSold: sold,
+    offSeason: items.filter((i) => !itemTiming(f, i).fits),
+  };
+}
+
+export function qualificationFor(f: Fixture, ids: string[]) {
+  const items = itemsFor(f, ids);
+  const reasons = new Map<string, { label: string; count: number; cosmetic: boolean }>();
+  let recoverable = 0;
+  for (const it of items) {
+    const rejected = it.intake.submitted - it.intake.accepted;
+    for (const r of categoryOf(f, it).reasons) {
+      const key = `${r.label}|${r.cosmetic}`;
+      const prev = reasons.get(key) ?? { label: r.label, count: 0, cosmetic: r.cosmetic };
+      prev.count += rejected * r.share;
+      reasons.set(key, prev);
+      if (r.cosmetic) recoverable += (rejected * r.share * Math.min(it.sellingDaysRemaining, 45)) / f.season.intakeWindowDays;
+    }
+  }
+  const submitted = sum(items.map((i) => i.intake.submitted));
+  const accepted = sum(items.map((i) => i.intake.accepted));
+  const list = [...reasons.values()].map((r) => ({ ...r, count: Math.round(r.count) })).filter((r) => r.count > 0).sort((a, b) => b.count - a.count);
+  return {
+    windowDays: f.season.intakeWindowDays,
+    submitted,
+    accepted,
+    rejected: submitted - accepted,
+    reasons: list.slice(0, 6),
+    cosmetic: sum(list.filter((r) => r.cosmetic).map((r) => r.count)),
+    recoverableThisSeason: Math.round(recoverable),
+  };
 }
 
 /* ----------------------------------------------------------------- economics */
-
-export const offerById = (f: Fixture, id: OfferId) => f.offers.find((o) => o.id === id)!;
-export const creditFor = (f: Fixture, o: Offer) => f.economics.standardCredit + o.bonus;
-
-/** brand contribution = sold × (price − Archive fee) − accepted × (credit + handling) − unsold × carrying */
-export function contribution(f: Fixture, accepted: number, sold: number, credit: number) {
-  const e = f.economics;
-  const netPerSale = e.pricePerSale * (1 - e.archiveFeeRate);
-  return sold * netPerSale - accepted * (credit + e.handlingPerAccepted) - (accepted - sold) * e.carryingPerUnsold;
-}
 
 export function channelMultiplier(f: Fixture, channels: Record<ChannelId, boolean>) {
   const effects = f.channels.filter((c) => channels[c.id]).map((c) => c.effect).sort((a, b) => b - a);
@@ -129,11 +254,60 @@ export function allocate(plan: Plan, owners: number): { id: OfferId; owners: num
   });
 }
 
-export function baseline(f: Fixture, owners: number) {
-  const b = f.economics.baseline;
-  const accepted = Math.round(owners * b.acceptedPerOwner);
-  const sold = Math.round(owners * b.soldPerOwner);
-  return { owners, accepted, sold, unsold: accepted - sold, contribution: contribution(f, accepted, sold, f.economics.standardCredit) };
+export const availableFor = (f: Fixture, ids: string[]) => audienceFor(f, ids).available;
+export const testSizeOf = (f: Fixture, plan: Plan) => Math.round(plan.testShare * availableFor(f, plan.items));
+
+export const SIZE_PRESETS = [0.1, 0.25, 0.5, 1];
+
+/** One cell per item and offer: owners spread across items in proportion to their available owners. */
+interface Cell {
+  item: Item;
+  offer: Offer;
+  owners: number;
+  /** Accepted items per owner. */
+  rate: number;
+  sellThrough: number;
+  credit: number;
+}
+
+function cells(f: Fixture, plan: Plan, owners: number): Cell[] {
+  const items = itemsFor(f, plan.items);
+  const avail = items.map((i) => itemAudience(f, i).available);
+  const total = sum(avail);
+  const mult = channelMultiplier(f, plan.channels);
+  const split = allocate(plan, owners);
+  if (!total || !owners) return [];
+  return items.flatMap((item, k) =>
+    split.map((g) => {
+      const offer = offerById(f, g.id);
+      return {
+        item,
+        offer,
+        owners: (g.owners * avail[k]) / total,
+        rate: offer.acceptRate * item.propensity * mult,
+        sellThrough: item.sellThrough * offer.sellFactor * seasonFactor(f, item),
+        credit: creditFor(f, item, offer),
+      };
+    }),
+  );
+}
+
+function baselineFor(f: Fixture, ids: string[], owners: number) {
+  const items = itemsFor(f, ids);
+  const avail = items.map((i) => itemAudience(f, i).available);
+  const total = sum(avail);
+  let accepted = 0;
+  let sold = 0;
+  let contrib = 0;
+  items.forEach((item, k) => {
+    const o = total ? (owners * avail[k]) / total : 0;
+    const a = o * f.economics.baselineAcceptedPerOwner * item.propensity;
+    const s = a * item.sellThrough * seasonFactor(f, item) * f.economics.baselineSellRatio;
+    accepted += a;
+    sold += s;
+    contrib += contribution(f, item, a, s, standardCredit(f, item));
+  });
+  return { owners, accepted: Math.round(accepted), sold: Math.round(sold), contribution: contrib };
 }
 
 export interface GroupForecast {
@@ -147,38 +321,38 @@ export interface GroupForecast {
   contribution: number;
 }
 
-export function forecastPlan(f: Fixture, plan: Plan, owners = plan.testSize, sellThroughOverride?: number) {
-  const mult = channelMultiplier(f, plan.channels);
+export function forecastPlan(f: Fixture, plan: Plan, owners = testSizeOf(f, plan), sellFactor = 1) {
+  const cs = cells(f, plan, owners);
   const groups: GroupForecast[] = allocate(plan, owners).map((g) => {
-    const offer = offerById(f, g.id);
-    const accepted = Math.round(g.owners * offer.acceptRate * mult);
-    const sold = Math.round(accepted * (sellThroughOverride ?? offer.sellThrough));
+    const mine = cs.filter((c) => c.offer.id === g.id);
+    const accepted = sum(mine.map((c) => c.owners * c.rate));
+    const sold = sum(mine.map((c) => c.owners * c.rate * c.sellThrough * sellFactor));
+    const contrib = sum(mine.map((c) => contribution(f, c.item, c.owners * c.rate, c.owners * c.rate * c.sellThrough * sellFactor, c.credit)));
     return {
       ...g,
       accepted,
       sold,
       signupLimit: Math.round(accepted * f.economics.signupLimitFactor),
-      bonusSpend: accepted * offer.bonus,
-      contribution: contribution(f, accepted, sold, creditFor(f, offer)),
+      bonusSpend: accepted * offerById(f, g.id).bonus,
+      contribution: contrib,
     };
   });
   const cost = channelCost(f, plan.channels, owners);
   const total = sum(groups.map((g) => g.contribution)) - cost;
-  const base = baseline(f, owners);
+  const base = baselineFor(f, plan.items, owners);
+  const bonusSpend = sum(groups.map((g) => g.bonusSpend));
   const accepted = sum(groups.map((g) => g.accepted));
   const sold = sum(groups.map((g) => g.sold));
-  const bonusSpend = sum(groups.map((g) => g.bonusSpend));
-  const maxBonusSpend = sum(groups.map((g) => g.signupLimit * offerById(f, g.id).bonus));
   return {
     owners,
     groups,
-    accepted,
-    sold,
-    unsold: accepted - sold,
+    accepted: Math.round(accepted),
+    sold: Math.round(sold),
+    unsold: Math.round(accepted) - Math.round(sold),
     channelCost: cost,
-    bonusSpend,
-    maxBonusSpend,
-    campaignCost: cost + bonusSpend,
+    bonusSpend: Math.round(bonusSpend),
+    maxBonusSpend: sum(groups.map((g) => g.signupLimit * offerById(f, g.id).bonus)),
+    campaignCost: Math.round(cost + bonusSpend),
     contribution: total,
     baseline: base,
     lift: Math.round(total - base.contribution),
@@ -186,47 +360,88 @@ export function forecastPlan(f: Fixture, plan: Plan, owners = plan.testSize, sel
 }
 
 export function downside(f: Fixture, plan: Plan) {
-  const fc = forecastPlan(f, plan, plan.testSize, f.economics.downsideSellThrough);
+  const fc = forecastPlan(f, plan, testSizeOf(f, plan), f.economics.downsideSellFactor);
   return { accepted: fc.accepted, sold: fc.sold, lift: fc.lift };
-}
-
-/** Each offer on its own, with the plan’s channels and test size: used to compare offers. */
-export function offerComparison(f: Fixture, plan: Plan) {
-  return f.offers.map((o) => {
-    const solo: Plan = { ...plan, offers: soloOffers(o.id) };
-    const fc = forecastPlan(f, solo);
-    return { id: o.id, bonus: o.bonus, credit: creditFor(f, o), accepted: fc.accepted, sold: fc.sold, lift: fc.lift, campaignCost: fc.campaignCost };
-  });
 }
 
 function soloOffers(id: OfferId): Plan['offers'] {
   return { b5: { included: id === 'b5', weight: 50 }, b10: { included: id === 'b10', weight: 50 }, b20: { included: id === 'b20', weight: 50 } };
 }
+const EMAIL_ONLY = { email: true, ads: false, mail: false };
 
-/** The agent’s pick: the single email offer with the largest net benefit across all available owners. */
-export function recommendedOffer(f: Fixture): OfferId {
-  const all = audienceWaterfall(f).available;
+/** Each offer on its own, with the plan’s items, channels and test size: used to compare offers. */
+export function offerComparison(f: Fixture, plan: Plan) {
+  return f.offers.map((o) => {
+    const fc = forecastPlan(f, { ...plan, offers: soloOffers(o.id) });
+    return { id: o.id, bonus: o.bonus, accepted: fc.accepted, sold: fc.sold, lift: fc.lift, campaignCost: fc.campaignCost };
+  });
+}
+
+/** The agent’s pick for a set: the single email offer with the largest net benefit across all available owners. */
+export function recommendedOffer(f: Fixture, ids: string[]): OfferId {
   const ranked = f.offers
-    .map((o) => ({ id: o.id, lift: forecastPlan(f, { ...defaultPlan(f), offers: soloOffers(o.id), testSize: all }).lift }))
+    .map((o) => ({ id: o.id, lift: forecastPlan(f, { ...basePlan(ids), offers: soloOffers(o.id), testShare: 1 }).lift }))
     .sort((a, b) => b.lift - a.lift);
   return ranked[0].id;
 }
 
+function basePlan(ids: string[]): Plan {
+  return { items: ids, offers: soloOffers('b10'), channels: EMAIL_ONLY, testShare: 0.25, emails: {} };
+}
+
+/* ---------------------------------------------------------------- portfolio */
+
+/** Dashboard estimate for one item: the estimate offer, by email, to all of its available owners. */
+export function itemEstimate(f: Fixture, item: Item) {
+  const fc = forecastPlan(f, { ...basePlan([item.id]), offers: soloOffers(f.agent.estimateOffer), testShare: 1 });
+  const aud = itemAudience(f, item);
+  return { cost: fc.campaignCost, benefit: fc.lift, roi: fc.campaignCost ? fc.lift / fc.campaignCost : 0, accepted: fc.accepted, owners: aud.eligible };
+}
+
+export type Confidence = 'High' | 'Medium' | 'Low';
+
+export function portfolio(f: Fixture) {
+  const rows = f.items
+    .map((item) => {
+      const est = itemEstimate(f, item);
+      const d = itemDemand(f, item);
+      const t = itemTiming(f, item);
+      const confidence: Confidence = !t.fits || est.roi < 0.4 ? 'Low' : est.roi >= 1.4 && d.changePct >= 15 ? 'High' : 'Medium';
+      return { item, est, demand: d, timing: t, confidence, recommended: est.roi >= f.agent.roiThreshold };
+    })
+    .sort((a, b) => b.est.roi - a.est.roi);
+  const rec = rows.filter((r) => r.recommended);
+  const tot = (rs: typeof rows) => ({
+    count: rs.length,
+    cost: sum(rs.map((r) => r.est.cost)),
+    benefit: sum(rs.map((r) => r.est.benefit)),
+    accepted: sum(rs.map((r) => r.est.accepted)),
+    owners: sum(rs.map((r) => r.est.owners)),
+    unmet: sum(rs.map((r) => r.demand.unmet)),
+  });
+  let running = 0;
+  const cumulative = rows.map((r) => (running += r.est.benefit));
+  return { rows, recommendedIds: rec.map((r) => r.item.id), recommended: tot(rec), all: tot(rows), cumulative };
+}
+
+export function selectionTotals(f: Fixture, ids: string[]) {
+  const rows = portfolio(f).rows.filter((r) => ids.includes(r.item.id));
+  return { count: rows.length, cost: sum(rows.map((r) => r.est.cost)), benefit: sum(rows.map((r) => r.est.benefit)) };
+}
+
+/** Keeps the agent’s ranking order for any selection. */
+export function orderIds(f: Fixture, ids: string[]) {
+  return portfolio(f).rows.map((r) => r.item.id).filter((id) => ids.includes(id));
+}
+
+/* ------------------------------------------------------------------ messages */
+
 export function defaultEmail(f: Fixture, id: OfferId): EmailCopy {
   const o = offerById(f, id);
   return {
-    subject: 'Give your insulated jacket another season',
-    body: `Still have your ${f.case.brand} insulated jacket in M or L? Sign up this week and earn $${creditFor(f, o)} in store credit when your jacket passes inspection. That includes a $${o.bonus} bonus. Spots are limited, one per person. Check eligibility and condition requirements before shipping.`,
-  };
-}
-
-export function defaultPlan(f: Fixture): Plan {
-  const options = testSizeOptions(f);
-  return {
-    offers: { b5: { included: false, weight: 50 }, b10: { included: true, weight: 50 }, b20: { included: false, weight: 50 } },
-    channels: { email: true, ads: false, mail: false },
-    testSize: options[1].owners,
-    emails: {},
+    subject: `Earn a $${o.bonus} bonus and give your old gear a better home`,
+    body: `A few ${f.brand} favorites are hard to find on our resale shop right now, and other customers are looking for them. Trade one in this week and we’ll give you store credit for it, plus a $${o.bonus} bonus on top.`,
+    button: 'Start your trade-in',
   };
 }
 
@@ -234,50 +449,97 @@ export function emailFor(f: Fixture, plan: Plan, id: OfferId): EmailCopy {
   return plan.emails[id] ?? defaultEmail(f, id);
 }
 
-/** Dashboard figures for the featured case: the recommended offer by email to every available owner. */
-export function featuredEstimate(f: Fixture) {
-  const all = audienceWaterfall(f).available;
-  const fc = forecastPlan(f, { ...defaultPlan(f), offers: soloOffers(recommendedOffer(f)), testSize: all });
-  return { cost: fc.campaignCost, benefit: fc.lift, owners: audienceWaterfall(f).eligible };
+/** The personalized block: the campaign items this owner bought, with the credit for each. */
+export function emailItems(f: Fixture, ids: string[], id: OfferId) {
+  const o = offerById(f, id);
+  return itemsFor(f, ids).map((i) => ({ id: i.id, name: i.name, sizes: i.sizes, credit: creditFor(f, i, o) }));
+}
+
+export function defaultPlan(f: Fixture): Plan {
+  const ids = portfolio(f).recommendedIds;
+  return { ...basePlan(ids), offers: soloOffers(recommendedOffer(f, ids)) };
 }
 
 /* --------------------------------------------------------------- simulation */
 
-function groupOutcome(f: Fixture, plan: Plan, run: Run) {
+interface Outcome {
+  id: OfferId;
+  bonus: number;
+  owners: number;
+  accepted: number;
+  sold: number;
+  unsold: number;
+  signups: number;
+  limitReached: boolean;
+  contribution: number;
+  byItem: { id: string; accepted: number; sold: number; contribution: number }[];
+}
+
+function groupOutcome(f: Fixture, plan: Plan, run: Run): Outcome[] {
   const s = f.simulation;
-  const mult = channelMultiplier(f, plan.channels);
-  const approvedLimits = new Map(forecastPlan(f, plan, run.initialOwners + run.expandedOwners).groups.map((g) => [g.id, g.signupLimit]));
-  const initial = allocate(plan, run.initialOwners);
-  const expanded = allocate(plan, run.expandedOwners);
-  return initial.map((g, i) => {
+  const approved = forecastPlan(f, plan, run.initialOwners + run.expandedOwners);
+  const initial = cells(f, plan, run.initialOwners);
+  const expanded = cells(f, plan, run.expandedOwners);
+  const initialSplit = allocate(plan, run.initialOwners);
+  const expandedSplit = allocate(plan, run.expandedOwners);
+  return initialSplit.map((g, gi) => {
     const offer = offerById(f, g.id);
-    const rate = offer.acceptRate * mult * s.realizedVsForecast;
-    const early = g.owners * rate * (run.reminded ? 1 + s.reminderLift : 1);
-    const late = (expanded[i]?.owners ?? 0) * rate * s.lateCohortFactor;
-    const limit = approvedLimits.get(g.id) ?? Infinity;
-    const acceptedCap = Math.round(limit * f.economics.signupToAccepted);
-    const accepted = Math.min(Math.round(early + late), acceptedCap);
-    const sold = Math.round(accepted * offer.observed.sellThrough);
+    const mine = initial.filter((c) => c.offer.id === g.id);
+    const later = expanded.filter((c) => c.offer.id === g.id);
+    const perItem = mine.map((c) => {
+      const late = later.find((x) => x.item.id === c.item.id);
+      const early = c.owners * c.rate * s.realizedVsForecast * (run.reminded ? 1 + s.reminderLift : 1);
+      const lateN = late ? late.owners * late.rate * s.realizedVsForecast * s.lateCohortFactor : 0;
+      return { c, accepted: early + lateN };
+    });
+    const raw = sum(perItem.map((p) => p.accepted));
+    const limit = approved.groups.find((x) => x.id === g.id)?.signupLimit ?? Infinity;
+    const cap = Math.round(limit * f.economics.signupToAccepted);
+    const scale = raw > cap ? cap / raw : 1;
+    const byItem = perItem.map(({ c, accepted }) => {
+      const a = accepted * scale;
+      const sold = a * c.item.sellThrough * seasonFactor(f, c.item) * offer.observed.sellFactor;
+      return { id: c.item.id, accepted: a, sold, contribution: contribution(f, c.item, a, sold, c.credit) };
+    });
+    const accepted = Math.round(sum(byItem.map((b) => b.accepted)));
+    const sold = Math.round(sum(byItem.map((b) => b.sold)));
     const signups = Math.min(Math.round(accepted / f.economics.signupToAccepted), limit);
     return {
       id: g.id,
       bonus: offer.bonus,
-      owners: g.owners + (expanded[i]?.owners ?? 0),
+      owners: g.owners + (expandedSplit[gi]?.owners ?? 0),
       accepted,
       sold,
       unsold: accepted - sold,
       signups,
       limitReached: signups >= limit,
-      contribution: contribution(f, accepted, sold, creditFor(f, offer)),
+      contribution: sum(byItem.map((b) => b.contribution)),
+      byItem,
     };
   });
+}
+
+/** Holdout outcomes follow the no-campaign baseline on the held-out owners. */
+function holdoutFor(f: Fixture, ids: string[]) {
+  const owners = audienceFor(f, ids).holdout;
+  let accepted = 0;
+  let sold = 0;
+  let contrib = 0;
+  for (const item of itemsFor(f, ids)) {
+    const h = itemAudience(f, item).holdout;
+    const a = h * f.economics.baselineAcceptedPerOwner * item.propensity;
+    const s = a * item.sellThrough * seasonFactor(f, item) * f.economics.baselineSellRatio;
+    accepted += a;
+    sold += s;
+    contrib += contribution(f, item, a, s, standardCredit(f, item));
+  }
+  return { owners, accepted: Math.round(accepted), sold: Math.round(sold), contribution: contrib, rawAccepted: accepted, rawSold: sold };
 }
 
 /** Day-5 snapshot of the first cohort, plus a projection from the observed uptake. */
 export function simulateDay5(f: Fixture, plan: Plan, run: Pick<Run, 'initialOwners'>) {
   const s = f.simulation;
-  const firstOnly: Run = { initialOwners: run.initialOwners, expandedOwners: 0, reminded: false };
-  const groups = groupOutcome(f, plan, firstOnly);
+  const groups = groupOutcome(f, plan, { initialOwners: run.initialOwners, expandedOwners: 0, reminded: false });
   const perOffer = allocate(plan, run.initialOwners).map((g, i) => {
     const offer = offerById(f, g.id);
     const delivered = Math.round(g.owners * s.delivered);
@@ -299,7 +561,6 @@ export function simulateDay5(f: Fixture, plan: Plan, run: Pick<Run, 'initialOwne
     sum(perOffer.map((p) => p[k]));
   const delivered = t('delivered');
   const projected = t('projectedAccepted');
-  const openedNotSignedUp = t('opened') - t('signups');
   return {
     perOffer,
     contacted: t('owners'),
@@ -310,13 +571,13 @@ export function simulateDay5(f: Fixture, plan: Plan, run: Pick<Run, 'initialOwne
     shipped: t('shipped'),
     accepted: t('accepted'),
     unsubscribed: Math.round(delivered * s.unsubscribeRate),
-    openRate: t('opened') / delivered,
-    clickRate: t('clicked') / delivered,
+    openRate: delivered ? t('opened') / delivered : 0,
+    clickRate: delivered ? t('clicked') / delivered : 0,
     projected,
     projectedLow: Math.round(projected * (1 - s.projectionBand)),
     projectedHigh: Math.round(projected * (1 + s.projectionBand)),
-    openedNotSignedUp,
-    holdoutAccepted: s.holdout.day5Accepted,
+    openedNotSignedUp: t('opened') - t('signups'),
+    holdoutAccepted: Math.round(holdoutFor(f, plan.items).rawAccepted * s.holdoutDay5Share),
     duplicateContacts: 0,
     ineligibleSends: 0,
   };
@@ -324,10 +585,11 @@ export function simulateDay5(f: Fixture, plan: Plan, run: Pick<Run, 'initialOwne
 
 /** What expanding or reminding would add by day 45, used to explain the next steps. */
 export function nextStepEffects(f: Fixture, plan: Plan, run: Run, approvedMax: number) {
-  const now = sum(groupOutcome(f, plan, run).map((g) => g.accepted));
+  const total = (r: Run) => sum(groupOutcome(f, plan, r).map((g) => g.accepted));
+  const now = total(run);
   const remaining = Math.max(0, approvedMax - run.initialOwners - run.expandedOwners);
-  const expand = remaining > 0 ? sum(groupOutcome(f, plan, { ...run, expandedOwners: run.expandedOwners + remaining }).map((g) => g.accepted)) - now : 0;
-  const remind = run.reminded ? 0 : sum(groupOutcome(f, plan, { ...run, reminded: true }).map((g) => g.accepted)) - now;
+  const expand = remaining > 0 ? total({ ...run, expandedOwners: run.expandedOwners + remaining }) - now : 0;
+  const remind = run.reminded ? 0 : total({ ...run, reminded: true }) - now;
   return { remaining, expandAdds: expand, remindAdds: remind };
 }
 
@@ -335,17 +597,12 @@ export function simulateResults(f: Fixture, plan: Plan, run: Run) {
   const s = f.simulation;
   const groups = groupOutcome(f, plan, run);
   const owners = run.initialOwners + run.expandedOwners;
-  const reminderCost = run.reminded ? channelCost(f, { email: true, ads: false, mail: false }, 0) * 0.25 : 0;
+  const reminderCost = run.reminded ? channelCost(f, EMAIL_ONLY, owners) * 0.25 : 0;
   const cost = channelCost(f, plan.channels, owners) + reminderCost;
   const accepted = sum(groups.map((g) => g.accepted));
   const sold = sum(groups.map((g) => g.sold));
   const outreachContribution = Math.round(sum(groups.map((g) => g.contribution)) - cost);
-  const holdout = {
-    owners: f.case.audience.holdout,
-    accepted: s.holdout.accepted,
-    sold: s.holdout.sold,
-    contribution: contribution(f, s.holdout.accepted, s.holdout.sold, f.economics.standardCredit),
-  };
+  const holdout = holdoutFor(f, plan.items);
   const factor = owners / holdout.owners;
   const holdoutPerOwner = holdout.contribution / holdout.owners;
   const perGroup = groups.map((g) => {
@@ -353,13 +610,20 @@ export function simulateResults(f: Fixture, plan: Plan, run: Run) {
     const net = g.contribution - cost * share;
     return { ...g, net, perOwner: net / g.owners, incremental: Math.round(net - g.owners * holdoutPerOwner) };
   });
-  const incrementalSales = sold - factor * holdout.sold;
-  const feePerSale = f.economics.pricePerSale * f.economics.archiveFeeRate;
+  const byItem = itemsFor(f, plan.items)
+    .map((item) => {
+      const parts = groups.flatMap((g) => g.byItem.filter((b) => b.id === item.id));
+      return { id: item.id, name: item.name, category: item.category, accepted: Math.round(sum(parts.map((p) => p.accepted))), sold: Math.round(sum(parts.map((p) => p.sold))) };
+    })
+    .sort((a, b) => b.accepted - a.accepted);
+  const incrementalSales = sold - factor * holdout.rawSold;
+  const avgPrice = sold ? sum(groups.flatMap((g) => g.byItem.map((b) => b.sold * itemById(f, b.id).price))) / sum(groups.flatMap((g) => g.byItem.map((b) => b.sold))) : 0;
   const best = [...perGroup].sort((a, b) => b.perOwner - a.perOwner)[0];
   const signups = sum(groups.map((g) => g.signups));
   return {
     owners,
     groups: perGroup,
+    byItem,
     best,
     accepted,
     sold,
@@ -373,12 +637,10 @@ export function simulateResults(f: Fixture, plan: Plan, run: Run) {
     factor,
     perOwnerOutreach: outreachContribution / owners,
     perOwnerHoldout: holdoutPerOwner,
-    liftPerOwner: outreachContribution / owners - holdoutPerOwner,
     incrementalContribution: Math.round(outreachContribution - factor * holdout.contribution),
-    incrementalAccepted: Math.round(accepted - factor * holdout.accepted),
+    incrementalAccepted: Math.round(accepted - factor * holdout.rawAccepted),
     incrementalSales: Math.round(incrementalSales),
-    incrementalArchiveFees: Math.round(Math.round(incrementalSales) * feePerSale),
-    feePerSale,
+    incrementalArchiveFees: Math.round(incrementalSales * avgPrice * f.economics.archiveFeeRate),
     medianDaysClaimToListing: s.medianDaysClaimToListing,
     managerMinutes: s.managerMinutes,
     manualBaselineMinutes: s.manualBaselineMinutes,
@@ -389,7 +651,7 @@ export function resultRecommendation(r: ReturnType<typeof simulateResults>, mult
   if (r.incrementalContribution <= 0) return { verdict: 'stop' as const, headline: 'Don’t repeat this campaign as designed.' };
   return {
     verdict: 'repeat' as const,
-    headline: multipleOffers ? `The $${r.best.bonus} bonus worked best. Use it next time.` : 'It paid for itself. Try it on similar items.',
+    headline: multipleOffers ? `The $${r.best.bonus} bonus worked best. Use it next time.` : 'It paid for itself. Keep these items in next week’s run.',
   };
 }
 

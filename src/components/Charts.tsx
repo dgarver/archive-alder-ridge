@@ -8,6 +8,8 @@ import { type KeyboardEvent, type PointerEvent, type ReactNode, useLayoutEffect,
  */
 export const ORANGE = '#B4501E';
 export const BLUE = '#2F72C8';
+/** Single-series supply charts. Not a categorical slot, so it never reads as a category. */
+export const SLATE = '#55606B';
 const GRID = '#ECE6DE';
 const AXIS_TEXT = '#5F5850';
 
@@ -247,13 +249,15 @@ export function AudienceWaterfall({
   start,
   steps,
   eligible,
+  startLabel,
 }: {
   start: number;
   steps: { label: string; removed: number; remaining: number }[];
   eligible: number;
+  startLabel: string;
 }) {
   const rows = [
-    { label: 'Past buyers of this jacket in M or L', remaining: start, removed: 0, before: start },
+    { label: startLabel, remaining: start, removed: 0, before: start },
     ...steps.map((s, i) => ({ label: s.label, remaining: s.remaining, removed: s.removed, before: i === 0 ? start : steps[i - 1].remaining })),
   ];
   return (
@@ -309,12 +313,12 @@ export function SplitBar({ parts, label }: { parts: { label: string; value: numb
 }
 
 /** Accepted so far, the projected range, and the plan’s forecast on one scale. */
-export function ProjectionBar({ soFar, low, high, forecast, max }: { soFar: number; low: number; high: number; forecast: number; max: number }) {
+export function ProjectionBar({ soFar, low, high, forecast, max, title }: { soFar: number; low: number; high: number; forecast: number; max: number; title: string }) {
   const top = niceMax(max * 1.1);
   const p = (v: number) => `${(v / top) * 100}%`;
   return (
     <figure className="chart">
-      <figcaption className="chart-title">Jackets accepted: so far, and projected by day 45</figcaption>
+      <figcaption className="chart-title">{title}</figcaption>
       <div className="projbar" role="img" aria-label={`${soFar} accepted so far. Projected ${low} to ${high} by day 45. Plan forecast ${forecast}.`}>
         <span className="projbar-range" style={{ left: p(low), width: `calc(${p(high)} - ${p(low)})`, background: ORANGE }} />
         <span className="projbar-fill" style={{ width: p(soFar), background: ORANGE }} />
@@ -331,6 +335,211 @@ export function ProjectionBar({ soFar, low, high, forecast, max }: { soFar: numb
           { label: `Plan forecast: ${fmt(forecast)}`, color: AXIS_TEXT, kind: 'dash' },
         ]}
       />
+    </figure>
+  );
+}
+
+/* ------------------------------------------------- stacked weekly columns */
+
+export interface StackSeries {
+  label: string;
+  color: string;
+  actual: number[];
+  projected: number[];
+}
+
+/** Weekly columns stacked by category, actual then projected (faded), with a legend and hover totals. */
+export function StackedWeekly({ title, unit, labels, series, height = 170 }: { title: string; unit: string; labels: string[]; series: StackSeries[]; height?: number }) {
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const [hover, setHover] = useState<number | null>(null);
+  const nActual = series[0]?.actual.length ?? 0;
+  const n = labels.length;
+  const values = (k: number) => series.map((s) => (k < nActual ? s.actual[k] : s.projected[k - nActual]) ?? 0);
+  const totals = Array.from({ length: n }, (_, k) => values(k).reduce((a, b) => a + b, 0));
+  const pad = { l: 44, r: 12, t: 12, b: 24 };
+  const iw = width - pad.l - pad.r;
+  const ih = height - pad.t - pad.b;
+  const max = niceMax(Math.max(1, ...totals) * 1.05);
+  const band = iw / n;
+  const x = (i: number) => pad.l + band * i + band / 2;
+  const y = (v: number) => pad.t + ih - (v / max) * ih;
+  const barW = Math.min(24, band * 0.62);
+  const splitX = pad.l + band * nActual;
+
+  const onMove = (e: PointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const i = Math.floor((e.clientX - rect.left - pad.l) / band);
+    setHover(i >= 0 && i < n ? i : null);
+  };
+  const onKey = (e: KeyboardEvent<SVGSVGElement>) => {
+    if (e.key === 'ArrowRight') setHover((h) => Math.min(n - 1, (h ?? -1) + 1));
+    else if (e.key === 'ArrowLeft') setHover((h) => Math.max(0, (h ?? n) - 1));
+    else return;
+    e.preventDefault();
+  };
+
+  return (
+    <figure className="chart" ref={ref}>
+      <figcaption className="chart-title">{title}</figcaption>
+      {series.length > 1 && <Legend items={series.map((s) => ({ label: s.label, color: s.color }))} />}
+      <div className="chart-plot">
+        <svg
+          width={width}
+          height={height}
+          role="img"
+          aria-label={`${title}. Use the arrow keys to read each week.`}
+          tabIndex={0}
+          onPointerMove={onMove}
+          onPointerLeave={() => setHover(null)}
+          onKeyDown={onKey}
+          onBlur={() => setHover(null)}
+        >
+          <rect x={splitX} y={pad.t} width={width - pad.r - splitX} height={ih} fill="#F6F1EA" />
+          {[0, max / 2, max].map((t) => (
+            <g key={t}>
+              <line x1={pad.l} x2={width - pad.r} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth="1" />
+              <text x={pad.l - 6} y={y(t) + 4} textAnchor="end" className="axis">{fmt(t)}</text>
+            </g>
+          ))}
+          {labels.map((l, i) =>
+            i % 3 === 0 || i === n - 1 ? (
+              <text key={l} x={x(i)} y={height - 6} textAnchor="middle" className="axis">{l}</text>
+            ) : null,
+          )}
+          <text x={splitX + 6} y={pad.t + 12} className="axis">Projected</text>
+          {Array.from({ length: n }, (_, i) => {
+            let base = 0;
+            const vs = values(i);
+            const topIndex = vs.reduce((acc, v, k) => (v > 0 ? k : acc), -1);
+            return (
+              <g key={i} opacity={i >= nActual ? 0.45 : hover === i ? 0.85 : 1}>
+                {vs.map((v, k) => {
+                  if (v <= 0) return null;
+                  const y0 = y(base);
+                  base += v;
+                  const y1 = y(base);
+                  const h = y0 - y1;
+                  const r = k === topIndex ? Math.min(4, h) : 0;
+                  const l = x(i) - barW / 2;
+                  const rr = l + barW;
+                  return (
+                    <path
+                      key={k}
+                      d={`M${l},${y0} V${y1 + r} Q${l},${y1} ${l + r},${y1} H${rr - r} Q${rr},${y1} ${rr},${y1 + r} V${y0} Z`}
+                      fill={series[k].color}
+                      stroke="#fff"
+                      strokeWidth={series.length > 1 ? 1 : 0}
+                    />
+                  );
+                })}
+              </g>
+            );
+          })}
+          {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={pad.t + ih} stroke={AXIS_TEXT} strokeWidth="1" />}
+          <text x={x(nActual - 1)} y={y(totals[nActual - 1]) - 8} textAnchor="middle" className="axis strong">
+            {fmt(totals[nActual - 1])}
+          </text>
+        </svg>
+        {hover !== null && (
+          <div className="tooltip" style={{ left: Math.min(Math.max(x(hover), 90), width - 90) }} role="status">
+            <strong>{fmt(totals[hover])}</strong> {unit}
+            <span>
+              Week ending {labels[hover]}
+              {hover >= nActual ? ' · projected' : ''}
+            </span>
+            {series.length > 1 &&
+              series.map((s, k) => (
+                <span key={s.label} className="tt-row">
+                  <i style={{ background: s.color }} /> {s.label}: {fmt(values(hover)[k])}
+                </span>
+              ))}
+          </div>
+        )}
+      </div>
+      <SrTable
+        caption={title}
+        head={['Week ending', ...series.map((s) => s.label), 'Total', 'Type']}
+        rows={labels.map((l, i) => [l, ...values(i), totals[i], i >= nActual ? 'Projected' : 'Actual'])}
+      />
+    </figure>
+  );
+}
+
+/* ---------------------------------------------- cumulative benefit by rank */
+
+/** Running total of net benefit as items are added in ranked order, with the cut line marked. */
+export function CumulativeBenefit({ values, names, cut, title }: { values: number[]; names: string[]; cut: number; title: string }) {
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const [hover, setHover] = useState<number | null>(null);
+  const height = 132;
+  const pad = { l: 46, r: 10, t: 14, b: 22 };
+  const iw = width - pad.l - pad.r;
+  const ih = height - pad.t - pad.b;
+  const n = values.length;
+  const max = niceMax(Math.max(...values) * 1.08);
+  const x = (i: number) => pad.l + (iw * i) / Math.max(1, n - 1);
+  const y = (v: number) => pad.t + ih - (Math.max(0, v) / max) * ih;
+  const path = values.map((v, i) => `${i ? 'L' : 'M'}${x(i)},${y(v)}`).join(' ');
+  const cutX = x(cut - 1);
+  const onMove = (e: PointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const i = Math.round(((e.clientX - rect.left - pad.l) / iw) * (n - 1));
+    setHover(i >= 0 && i < n ? i : null);
+  };
+  const onKey = (e: KeyboardEvent<SVGSVGElement>) => {
+    if (e.key === 'ArrowRight') setHover((h) => Math.min(n - 1, (h ?? -1) + 1));
+    else if (e.key === 'ArrowLeft') setHover((h) => Math.max(0, (h ?? n) - 1));
+    else return;
+    e.preventDefault();
+  };
+  const money = (v: number) => (v < 0 ? '−' : '') + '$' + Math.abs(Math.round(v)).toLocaleString('en-US');
+  return (
+    <figure className="chart cumulative" ref={ref}>
+      <figcaption className="chart-title">{title}</figcaption>
+      <div className="chart-plot">
+        <svg
+          width={width}
+          height={height}
+          role="img"
+          aria-label={`${title}. Use the arrow keys to read each item.`}
+          tabIndex={0}
+          onPointerMove={onMove}
+          onPointerLeave={() => setHover(null)}
+          onKeyDown={onKey}
+          onBlur={() => setHover(null)}
+        >
+          {[0, max / 2, max].map((t) => (
+            <g key={t}>
+              <line x1={pad.l} x2={width - pad.r} y1={y(t)} y2={y(t)} stroke={GRID} strokeWidth="1" />
+              <text x={pad.l - 6} y={y(t) + 4} textAnchor="end" className="axis">{money(t)}</text>
+            </g>
+          ))}
+          <rect x={cutX} y={pad.t} width={width - pad.r - cutX} height={ih} fill="#F6F1EA" />
+          <path d={`${path} L${x(n - 1)},${y(0)} L${x(0)},${y(0)} Z`} fill={ORANGE} opacity="0.08" />
+          <path d={path} fill="none" stroke={ORANGE} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+          <line x1={cutX} x2={cutX} y1={pad.t} y2={pad.t + ih} stroke={AXIS_TEXT} strokeWidth="1" strokeDasharray="4 3" />
+          <circle cx={cutX} cy={y(values[cut - 1])} r="4" fill={ORANGE} stroke="#fff" strokeWidth="2" />
+          <text x={cutX - 6} y={y(values[cut - 1]) - 8} textAnchor="end" className="axis strong">
+            {money(values[cut - 1])}
+          </text>
+          <text x={cutX + 6} y={pad.t + 12} className="axis">Below the line</text>
+          <text x={pad.l} y={height - 6} className="axis">Item 1</text>
+          <text x={width - pad.r} y={height - 6} textAnchor="end" className="axis">{n}</text>
+          {hover !== null && (
+            <>
+              <line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={pad.t + ih} stroke={AXIS_TEXT} strokeWidth="1" />
+              <circle cx={x(hover)} cy={y(values[hover])} r="4" fill={ORANGE} stroke="#fff" strokeWidth="2" />
+            </>
+          )}
+        </svg>
+        {hover !== null && (
+          <div className="tooltip" style={{ left: Math.min(Math.max(x(hover), 90), width - 90) }} role="status">
+            <strong>{money(values[hover])}</strong> with the top {hover + 1}
+            <span>Adds {names[hover]}</span>
+          </div>
+        )}
+      </div>
+      <SrTable caption={title} head={['Rank', 'Item added', 'Cumulative net benefit']} rows={values.map((v, i) => [i + 1, names[i], Math.round(v)])} />
     </figure>
   );
 }

@@ -26,19 +26,21 @@ Browser tests run against the **production build served from a nested subpath**
 (`/org/archive-alder-ridge/`) at 1280 × 720 and 390 × 844. They fail on any console error,
 page error or missing asset (HTTP ≥ 400).
 
-## Presenter walkthrough (about four minutes, no typing needed)
+## Presenter walkthrough (about five minutes, no typing needed)
+
+The demo is an external tool, seen through one brand: Alder Ridge.
 
 | Click | What the audience sees |
 | --- | --- |
-| Open the app | A short framing dialog: what this demo is, why this feature, and the three assumptions it rests on. **Start the demo**. |
-| (dashboard) | **Growth agent / Demand-informed inventory acquisition.** The agent’s summary recommends one opportunity, and a ranked list shows five. Each row has demand signal and trend, units listed, owners to activate, estimated cost and net benefit, and confidence. |
-| **Open investigation** | Three checks appear in under two seconds. (1) Demand vs. supply, as weekly charts with a 6-week projection, the unmet-demand estimate and timing. (2) Inspection rejections: cosmetic vs. real damage, and how little relaxing standards would add. (3) The audience waterfall to 8,420 owners and the holdout split. |
-| **Review trade-in plans** | Pick one or more offers ($5, $10 or $20 bonus; the agent recommends $10), split the audience if testing more than one, and choose channels (email, ads, postcards; postcards lose money). Then pick a starting size and edit the email. The forecast and decision column update live. |
-| **Request brand approval** | A simulated Alder Ridge reviewer sees a clean summary and the message, approves audience and offer separately, and sets the largest test allowed. |
-| **Approve offer and audience**, then **Launch test to 3,368 owners** | Records one simulated send and jumps to day 5. Plain-language reach and response charts, a projection of jackets by day 45, safeguards, and two next steps: **Expand to 3,368 more owners** (within the approved maximum) and **Send one reminder**. |
-| **View day 45 results** | Incremental brand contribution vs. a scaled holdout, per-owner comparison (per offer, if several were tested), inventory created, Archive fee revenue shown separately, and a recommendation. |
+| Open the app | A short framing dialog: what this demo is, why this feature, and the two assumptions it rests on. **Start the demo**. |
+| (dashboard) | **Alder Ridge / Growth agents / Demand-informed inventory acquisition.** A recommendation card ("Launch trade-in campaigns on 12 supply-constrained items"), a stats strip (23 opportunities, 12 above the $1-per-$1 line, benefit and cost of the recommended set and of everything, and a cumulative-benefit curve with the cut line), and 23 multi-select rows ranked by return, with confidence. The 12 above the line come pre-selected. A **Past runs** tab shows six earlier weekly runs with follow-up actions. |
+| **Investigate these 12 items** | Three checks for the selected set, in this order. (1) Demand vs. supply: totals, weekly unmatched sessions stacked by category, supply, timing, and a per-item table. (2) Who we can reach: the audience waterfall and the holdout split. (3) Inspection isn’t turning away much supply. The **Items** filter at the top changes the set, and everything recomputes. |
+| **Review trade-in plans** | Pick offers ($5, $10 or $20; the agent recommends $10), channels (postcards lose money), and a starting size (10%, 25%, 50%, everyone, or custom). The email describes the promotion, with a personalized block listing the owner’s own items and the credit for each, plus a trade-in link. **Send me a test email** lets you pick which items you “bought” and see the result. |
+| **Request approval** | The **Approval** tab headlines the proposal: how many tests, what this test should unlock, what going to everyone could unlock, and the most it can cost, with **Preview the email**. A simulated Alder Ridge CRM lead approves audience and offer separately and sets the largest test allowed. |
+| **Approve offer and audience**, then **Launch test to 11,687 owners** | Records one simulated send and jumps to day 5: reach and response, a projection, safeguards, and two next steps (**Expand to 35,060 more owners**, **Send one reminder**). |
+| **View day 45 results** | Incremental contribution vs. a scaled holdout, items added by product, Archive fee revenue shown separately, and a recommendation. **Back to opportunities** shows this week’s run in the history. |
 
-Also available: **Return for revision** (the reviewer), **Revise plan** (after approval; clears it), the breadcrumb back to the dashboard (progress is kept), **About this demo**, the activity log, and **Reset demo**.
+Also available: **Return for revision** (the approver), **Revise plan** (after approval; clears it), the breadcrumb back to the dashboard (progress is kept), **About this demo**, the activity log, and **Reset demo**.
 
 ## What is simulated
 
@@ -46,13 +48,14 @@ Everything outside the browser tab is simulated. Nothing is contacted or connect
 
 | Behavior | How it works here |
 | --- | --- |
-| The agent’s summary and investigation | Authored text with numbers computed from one synthetic fixture (`src/domain/fixture.ts`). The reveal is a timer of under two seconds, instant with reduced motion. No model is called. |
-| Other opportunities on the dashboard | Authored preview rows. Only the agent’s pick has a walkthrough. |
-| Brand reviewer | A role switch in the same page. No message is sent. |
-| Launch, day 5 and day 45 | One simulated send record. Outcomes come from fixed rates in the fixture, passed through the shared calculation and guard functions, so they respond to the offers, channels, size, expansion and reminder you choose. Time jumps are explicit. |
-| Time savings (18 vs. 90 manager minutes) | Illustrative. |
+| The agent’s recommendation and investigation | Numbers computed from one synthetic fixture (`src/domain/fixture.ts`): 23 Alder Ridge items, each with its own demand, supply, owners and price. The cut line is the $1-net-per-$1-spent threshold. The reveal is a timer of under two seconds, instant with reduced motion. No model is called. |
+| Past runs | Authored history. Their action buttons only change their own label. |
+| Test email | Rendered in the page. Nothing is sent. |
+| Approver | A role switch in the same page. No message is sent. |
+| Launch, day 5 and day 45 | One simulated send record. Outcomes come from fixed rates in the fixture, passed through the shared calculation and guard functions, so they respond to the items, offers, channels, size, expansion and reminder you choose. Time jumps are explicit. |
+| Trade-in link | `alder-ridge.example/trade-in`, a fictional address. |
 
-Computed in code (`src/domain/calc.ts`): demand and supply summary, rejection analysis, audience waterfall, offer and channel forecasts, downside, day-5 snapshot and projection, day-45 results and recommendation. Guards (`src/domain/guards.ts`): stale or missing data, consent, season and profitability, plan completeness, launch, expansion within the approved maximum, sign-up limit, and pause conditions. All state transitions live in one reducer (`src/state/machine.ts`).
+Computed in code (`src/domain/calc.ts`): the portfolio ranking and cut line, demand and supply summary, rejection analysis, audience waterfall, offer and channel forecasts, downside, day-5 snapshot and projection, day-45 results and recommendation. Guards (`src/domain/guards.ts`): stale or missing data, consent, season and profitability, plan completeness, launch, expansion within the approved maximum, sign-up limit, and pause conditions. All state transitions live in one reducer (`src/state/machine.ts`).
 
 Every rate, count, financial term and outcome is illustrative. It is not Archive performance, and no statistical significance is claimed.
 
@@ -72,12 +75,12 @@ tests/e2e/               Playwright: full path, revision, gating, double-click l
 scripts/serve-nested.mjs serves dist/ under a nested subpath for testing
 ```
 
-Charts use two hues that pass a color-vision palette check (orange for demand and the main measure, blue for supply or excluded values). Each has a legend or a single series, plus a screen-reader table.
+Charts use hues that pass a color-vision palette check: orange and blue for two-series charts, four fixed category colors (outerwear, knitwear, footwear, kids) for stacked and by-product charts, and slate for single-series supply. Each has a legend or a single series, plus a screen-reader table.
 
 ### State and safety rules
 
 - Transitions are enforced in the reducer as well as in the buttons.
-- The plan can be edited only in review. Sending a changed plan back to the brand creates a new version and needs fresh approval. **Revise plan** after approval clears it.
+- Items can be changed until approval is requested. The plan can be edited only in review. Sending a changed plan back to the approver creates a new version and needs fresh approval. **Revise plan** after approval clears it.
 - Launch rechecks approval and version, the approved maximum, plan completeness, data freshness and consent, and that no send exists yet. Expansion is allowed once, within the approved maximum.
 - After a stage change, the new primary action ignores clicks for half a second, so a double-click on Launch can’t also skip day 5.
 - Session storage (`archive-demo:alder-ridge:*`) holds the state, so a refresh resumes safely. **Reset demo** clears it and any pending timers.
