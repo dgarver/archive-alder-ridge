@@ -473,3 +473,4 @@ dialog.intro .primary { width: auto; padding: 12px 24px; }
   .crumbs { font-size: 0.875rem; }
 }
 .decision.arming button { pointer-events: none; }
+.chart svg:not(.sparkline) { max-width: 100%; }

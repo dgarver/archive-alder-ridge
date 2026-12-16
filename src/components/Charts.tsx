@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, type PointerEvent, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 
 /**
  * Small, dependency-free charts. Two validated hues only (both pass the six palette checks
@@ -11,10 +11,11 @@ export const BLUE = '#2F72C8';
 const GRID = '#ECE6DE';
 const AXIS_TEXT = '#5F5850';
 
-function useWidth<T extends HTMLElement>(fallback = 560) {
+/** Measures before first paint, so a chart never renders wider than its container. */
+function useWidth<T extends HTMLElement>(fallback = 300) {
   const ref = useRef<T>(null);
   const [w, setW] = useState(fallback);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const update = () => setW(Math.max(220, Math.round(el.getBoundingClientRect().width)));
