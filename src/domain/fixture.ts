@@ -665,8 +665,14 @@ export const FIXTURE = {
     archiveFeeRate: 0.1,
     handlingPerAccepted: 15,
     carryingPerUnsold: 5,
-    /** Without a campaign, per owner at propensity 1.0, from history. */
-    baselineAcceptedPerOwner: 32 / 6736,
+    /**
+     * Without a campaign: the share of each item’s projected ordinary new supply that comes from its
+     * eligible past buyers (the rest is from other sellers). The holdout and the no-campaign forecast
+     * use this, so they can never exceed the supply projection in the investigation.
+     */
+    pastBuyerShareOfNewSupply: 0.6,
+    /** Days from launch to measurement. */
+    measureDays: 45,
     /** Without a campaign, sold share relative to the campaign’s sell-through. */
     baselineSellRatio: 0.9375,
     /** If the trade-in path runs past the season, only this share of normal sell-through holds. */

@@ -119,6 +119,17 @@ export function itemTiming(f: Fixture, item: Item) {
   return { pathDays, sellingDaysRemaining: item.sellingDaysRemaining, fits: pathDays <= item.sellingDaysRemaining };
 }
 
+/**
+ * Ordinary trade-ins per eligible owner over the measurement window, without a campaign. Derived from the
+ * item’s projected new supply, so eligible owners can only account for part of what the investigation projects.
+ */
+export function baselinePerOwner(f: Fixture, item: Item) {
+  const eligible = itemAudience(f, item).eligible;
+  if (!eligible) return 0;
+  const windowScale = f.economics.measureDays / (f.projectionWeeks.length * 7);
+  return (itemDemand(f, item).projectedSupply * f.economics.pastBuyerShareOfNewSupply * windowScale) / eligible;
+}
+
 export const standardCredit = (f: Fixture, item: Item) => Math.round(item.price * f.economics.standardCreditShare);
 export const offerById = (f: Fixture, id: OfferId) => f.offers.find((o) => o.id === id)!;
 export const creditFor = (f: Fixture, item: Item, o: Offer) => standardCredit(f, item) + o.bonus;
@@ -301,7 +312,7 @@ function baselineFor(f: Fixture, ids: string[], owners: number) {
   let contrib = 0;
   items.forEach((item, k) => {
     const o = total ? (owners * avail[k]) / total : 0;
-    const a = o * f.economics.baselineAcceptedPerOwner * item.propensity;
+    const a = o * baselinePerOwner(f, item);
     const s = a * item.sellThrough * seasonFactor(f, item) * f.economics.baselineSellRatio;
     accepted += a;
     sold += s;
@@ -527,7 +538,7 @@ function holdoutFor(f: Fixture, ids: string[]) {
   let contrib = 0;
   for (const item of itemsFor(f, ids)) {
     const h = itemAudience(f, item).holdout;
-    const a = h * f.economics.baselineAcceptedPerOwner * item.propensity;
+    const a = h * baselinePerOwner(f, item);
     const s = a * item.sellThrough * seasonFactor(f, item) * f.economics.baselineSellRatio;
     accepted += a;
     sold += s;

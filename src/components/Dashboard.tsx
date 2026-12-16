@@ -41,7 +41,7 @@ export function Dashboard({ state, dispatch }: { state: DemoState; dispatch: Dis
           <p>
             I reviewed {num(F.agent.itemsReviewed)} {F.brand} items this week. {p.all.count} have more demand than supply. {p.recommended.count} of them clear
             the bar of $1 in net benefit for every $1 spent: about <strong>{signedUsd(p.recommended.benefit)}</strong> for {usd(p.recommended.cost)}. The
-            other {p.all.count - p.recommended.count} would barely break even or lose money.
+            other {p.all.count - p.recommended.count} return less than $1 per $1, and most would lose money.
           </p>
         </div>
         <div className="brief-side">

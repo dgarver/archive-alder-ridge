@@ -122,7 +122,9 @@ export function InvestigationPanel({ revealed, items: ids }: { revealed: number;
           />
           <p>
             Over the next 6 weeks we project about <strong>{num(d.projectedSessions)} unmatched sessions</strong> and only{' '}
-            <strong>{num(d.projectedSupply)} new items</strong> from ordinary trade-ins. That leaves an estimated{' '}
+            <strong>{num(d.projectedSupply)} new items</strong> from ordinary trade-ins, about{' '}
+            {num(Math.round(d.projectedSupply * F.economics.pastBuyerShareOfNewSupply))} of them from these items’ eligible past buyers.
+            That leaves an estimated{' '}
             <strong>{num(d.unmet)} items of unmet demand</strong>.
           </p>
           <p>
@@ -615,6 +617,12 @@ export function ApprovalPanel({ state }: { state: DemoState }) {
       <p className="lede">
         {offers.join(' vs. ')} bonus{tests > 1 ? 'es' : ''} by {channels.join(' and ')}, starting with {num(size)} of {num(aud.available)} available past
         buyers. Another {num(aud.holdout)} are held out for comparison.
+      </p>
+      <p className="callout guardrails">
+        <strong>Why one sign-off is enough:</strong> {F.brand}’s legal and privacy teams approved the offer template and the
+        audience rules once, when the agent was set up: bonuses up to {usd(Math.max(...F.offers.map((o) => o.bonus)))}, past buyers with marketing permission,
+        no one contacted in the last 14 days, and a fixed set of offer terms in every email. This weekly sign-off covers only a run
+        inside those limits. Anything outside them goes back to legal and privacy.
       </p>
       <div className="headline-grid">
         <div className="headline-tile accent">

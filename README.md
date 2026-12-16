@@ -57,6 +57,8 @@ Everything outside the browser tab is simulated. Nothing is contacted or connect
 
 Computed in code (`src/domain/calc.ts`): the portfolio ranking and cut line, demand and supply summary, rejection analysis, audience waterfall, offer and channel forecasts, downside, day-5 snapshot and projection, day-45 results and recommendation. Guards (`src/domain/guards.ts`): stale or missing data, consent, season and profitability, plan completeness, launch, expansion within the approved maximum, sign-up limit, and pause conditions. All state transitions live in one reducer (`src/state/machine.ts`).
 
+The no-campaign baseline (forecast and holdout) is derived from the investigation’s supply projection: 60% of each item’s projected ordinary new supply comes from its eligible past buyers. So ordinary trade-ins implied for all eligible owners always stay below the 6-week projection that sets the unmet-demand gap.
+
 Every rate, count, financial term and outcome is illustrative. It is not Archive performance, and no statistical significance is claimed.
 
 ## Structure

@@ -47,15 +47,15 @@ describe('portfolio', () => {
   });
   it('totals the recommended set and everything', () => {
     const p = portfolio(FIXTURE);
-    expect([p.recommended.cost, p.recommended.benefit]).toEqual([6543, 10272]);
-    expect([p.all.cost, p.all.benefit]).toEqual([12772, 7112]);
-    expect(p.cumulative[11]).toBe(10272);
+    expect([p.recommended.cost, p.recommended.benefit]).toEqual([6543, 16168]);
+    expect([p.all.cost, p.all.benefit]).toEqual([12772, 13306]);
+    expect(p.cumulative[11]).toBe(16168);
     // Two items just below the line still add a little, then the rest lose money.
-    expect(Math.max(...p.cumulative)).toBe(10826);
-    expect(p.cumulative[22]).toBe(7112);
+    expect(Math.max(...p.cumulative)).toBe(17090);
+    expect(p.cumulative[22]).toBe(13306);
   });
   it('keeps the original jacket economics: $10 by email to all 6,736 owners', () => {
-    expect(itemEstimate(FIXTURE, itemById(FIXTURE, 'w-insulated'))).toMatchObject({ cost: 1001, benefit: 1523, accepted: 90, owners: 8420 });
+    expect(itemEstimate(FIXTURE, itemById(FIXTURE, 'w-insulated'))).toMatchObject({ cost: 1001, benefit: 2563, accepted: 90, owners: 8420 });
   });
   it('flags items whose trade-in path runs past the season', () => {
     expect(itemTiming(FIXTURE, itemById(FIXTURE, 'kids-snow-bib')).fits).toBe(false);
@@ -96,7 +96,7 @@ describe('evidence for a set', () => {
 describe('forecast', () => {
   it('reproduces the original jacket case', () => {
     const fc = forecastPlan(FIXTURE, jacketOnly());
-    expect([fc.accepted, fc.sold, Math.round(fc.contribution), Math.round(fc.baseline.contribution), fc.lift]).toEqual([90, 72, 2635, 1112, 1523]);
+    expect([fc.accepted, fc.sold, Math.round(fc.contribution), Math.round(fc.baseline.contribution), fc.lift]).toEqual([90, 72, 2635, 71, 2563]);
     expect(fc.maxBonusSpend).toBe(1100);
   });
   it('the default plan: $10 by email to a quarter of the recommended set', () => {
@@ -104,20 +104,20 @@ describe('forecast', () => {
     expect(recommendedOffer(FIXTURE, p.items)).toBe('b10');
     expect(testSizeOf(FIXTURE, p)).toBe(11687);
     const fc = forecastPlan(FIXTURE, p);
-    expect([fc.accepted, fc.sold, fc.lift, fc.campaignCost, fc.maxBonusSpend]).toEqual([146, 117, 2568, 1636, 1780]);
+    expect([fc.accepted, fc.sold, fc.lift, fc.campaignCost, fc.maxBonusSpend]).toEqual([146, 117, 4042, 1636, 1780]);
   });
   it('compares offers: $10 beats $5 and $20', () => {
     const c = offerComparison(FIXTURE, plan());
-    expect(c.map((o) => o.lift)).toEqual([2157, 2568, 1953]);
+    expect(c.map((o) => o.lift)).toEqual([3631, 4042, 3427]);
   });
   it('ads lower the net benefit and postcards lose money', () => {
     const p = plan();
-    expect(forecastPlan(FIXTURE, { ...p, channels: { email: true, ads: true, mail: false } }).lift).toBe(2235);
-    expect(forecastPlan(FIXTURE, { ...p, channels: { email: true, ads: false, mail: true } }).lift).toBe(-5953);
+    expect(forecastPlan(FIXTURE, { ...p, channels: { email: true, ads: true, mail: false } }).lift).toBe(3710);
+    expect(forecastPlan(FIXTURE, { ...p, channels: { email: true, ads: false, mail: true } }).lift).toBe(-4478);
     expect(channelMultiplier(FIXTURE, { email: true, ads: true, mail: false })).toBeCloseTo(1.12);
   });
   it('shows the downside when items sell slower', () => {
-    expect(downside(FIXTURE, plan())).toEqual({ accepted: 146, sold: 89, lift: -614 });
+    expect(downside(FIXTURE, plan())).toEqual({ accepted: 146, sold: 89, lift: 861 });
   });
   it('splits owners across offers by weight', () => {
     expect(allocate({ ...plan(), offers: offers({ b10: 75, b20: 25 }) }, 1000).map((g) => g.owners)).toEqual([750, 250]);
@@ -148,18 +148,26 @@ describe('simulation', () => {
   it('explains what going bigger or reminding would add', () => {
     expect(nextStepEffects(FIXTURE, p, { initialOwners: size, expandedOwners: 0, reminded: false }, all)).toEqual({ remaining: 35060, expandAdds: 444, remindAdds: 8 });
   });
+  it('ordinary trade-ins from eligible owners stay within the investigation’s supply projection', () => {
+    const r = simulateResults(FIXTURE, p, { initialOwners: size, expandedOwners: all - size, reminded: false });
+    const d = demandFor(FIXTURE, p.items);
+    const eligible = audienceFor(FIXTURE, p.items).eligible;
+    const impliedAllOwners = (r.holdout.accepted / r.holdout.owners) * eligible;
+    expect(impliedAllOwners).toBeLessThan(d.projectedSupply);
+    expect(d.projectedSupply).toBe(89);
+  });
   it('day 45 results against a scaled holdout', () => {
     const r = simulateResults(FIXTURE, p, { initialOwners: size, expandedOwners: all - size, reminded: false });
-    expect([r.accepted, r.sold, r.signups, r.bonusIssued, r.incrementalContribution]).toEqual([600, 488, 650, 6000, 11626]);
+    expect([r.accepted, r.sold, r.signups, r.bonusIssued, r.incrementalContribution]).toEqual([600, 488, 650, 6000, 17522]);
     expect(r.factor).toBeCloseTo(4, 3);
-    expect([r.holdout.accepted, r.holdout.sold]).toEqual([52, 39]);
+    expect([r.holdout.accepted, r.holdout.sold]).toEqual([11, 9]);
     expect(r.byItem).toHaveLength(12);
     expect(resultRecommendation(r, false).verdict).toBe('repeat');
   });
   it('without expansion the holdout is the same size as the test', () => {
     const r = simulateResults(FIXTURE, p, { initialOwners: size, expandedOwners: 0, reminded: false });
     expect(r.factor).toBe(1);
-    expect(r.incrementalContribution).toBe(3098);
+    expect(r.incrementalContribution).toBe(4573);
   });
   it('with several offers, names the best per owner', () => {
     const r = simulateResults(FIXTURE, { ...p, offers: offers({ b5: 50, b10: 50, b20: 50 }) }, { initialOwners: size, expandedOwners: all - size, reminded: false });

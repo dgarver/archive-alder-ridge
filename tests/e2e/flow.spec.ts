@@ -56,7 +56,7 @@ test('opens with framing, then lands on Alder Ridge’s ranked opportunities', a
   await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toContainText('Alder Ridge/Growth agents/Demand-informed inventory acquisition');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Launch trade-in campaigns on 12 supply-constrained items.');
   const strip = page.getByRole('region', { name: 'This week at a glance' });
-  for (const t of ['23', '12', '+$10,272', '$6,543', '+$7,112', '$12,772']) await expect(strip).toContainText(t);
+  for (const t of ['23', '12', '+$16,168', '$6,543', '+$13,306', '$12,772']) await expect(strip).toContainText(t);
   await expect(rows(page)).toHaveCount(23);
   await expect(page.locator('.opp-table tbody input:checked')).toHaveCount(12);
   await expect(page.locator('.cut-row')).toContainText('Recommended cut line');
@@ -113,7 +113,7 @@ test('full walkthrough: investigate, plan, approve, test, go bigger, results', a
   await btn(page, 'Review trade-in plans').click();
   await expect(page.locator('.offer-card')).toHaveCount(3);
   await expect(page.locator('.offer-card').filter({ hasText: 'Recommended' })).toContainText('$10 bonus');
-  await expect(decision(page)).toContainText('+$2,568');
+  await expect(decision(page)).toContainText('+$4,042');
 
   // Two offers: a split appears and both emails are editable.
   await page.locator('.offer-card').filter({ hasText: '$20 bonus' }).getByRole('checkbox').check();
@@ -152,7 +152,8 @@ test('full walkthrough: investigate, plan, approve, test, go bigger, results', a
   await btn(page, 'Request approval').click();
   await expect(page.getByRole('heading', { name: 'Approve proposal v1?' })).toBeVisible();
   await expect(panel(page)).toContainText('One test to unlock supply on 12 items');
-  await expect(panel(page).locator('.headline-grid')).toContainText('+$2,568');
+  await expect(panel(page).locator('.guardrails')).toContainText('legal and privacy teams approved the offer template');
+  await expect(panel(page).locator('.headline-grid')).toContainText('+$4,042');
   await btn(page, 'Preview the email').click();
   await expect(page.getByRole('dialog', { name: 'Send me a test email' }).locator('.email')).toContainText('Your old jacket could earn you $10 more');
   await page.keyboard.press('Escape');
@@ -167,11 +168,11 @@ test('full walkthrough: investigate, plan, approve, test, go bigger, results', a
 
   await btn(page, 'View day 45 results').click();
   await expect(decision(page)).toContainText('It paid for itself. Keep these items in next week’s run.');
-  for (const t of ['+$11,626', '600', '4 ×', 'Items added, by product']) await expect(panel(page)).toContainText(t);
+  for (const t of ['+$17,522', '600', '4 ×', 'Items added, by product']) await expect(panel(page)).toContainText(t);
   await btn(page, 'Back to opportunities').click();
   await expect(page.locator('.agent-brief')).toContainText('Results in');
   await page.getByRole('button', { name: /^Past runs/ }).click();
-  await expect(page.locator('.runs-table tr.this-week')).toContainText('+$11,626');
+  await expect(page.locator('.runs-table tr.this-week')).toContainText('+$17,522');
 });
 
 test('return for revision clears approvals; a changed plan goes back as v2', async ({ page, problems }) => {
