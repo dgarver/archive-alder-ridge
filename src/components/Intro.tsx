@@ -15,8 +15,7 @@ export function IntroDialog({ open, onClose }: { open: boolean; onClose: () => v
       <p className="demo-label">Demo · Synthetic data</p>
       <h2 id="intro-h">Growth agent: Demand-informed inventory acquisition</h2>
       <p>
-        This demo covers one feature in a suite of tools I’m considering as a “growth agent,” to help Archive’s customers unlock
-        resale growth. This agent spots demand that resale sites can’t currently meet, then finds and activates new supply: past
+        This demo covers an agentic feature to help Archive’s customers unlock resale growth. This agent spots demand that resale sites can’t currently meet, then finds and activates new supply: past
         buyers who could trade their items in.
       </p>
       <p>
