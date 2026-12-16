@@ -4,18 +4,18 @@ import { hydrate, initialState, makeReducer, type Action, type DemoState } from 
 
 export const STORAGE_PREFIX = 'archive-demo:alder-ridge:';
 export const STORAGE_KEY = `${STORAGE_PREFIX}state`;
-export const FINDING_COUNT = 5;
+export const FINDING_COUNT = 3;
 /** Findings reveal over at most two seconds. */
-export const REVEAL_STEP_MS = 340;
+export const REVEAL_STEP_MS = 520;
 
 const reducer = makeReducer(FIXTURE);
 
 function load(): DemoState {
   try {
     const raw = sessionStorage.getItem(STORAGE_KEY);
-    return (raw && hydrate(JSON.parse(raw))) || initialState();
+    return (raw && hydrate(FIXTURE, JSON.parse(raw))) || initialState(FIXTURE);
   } catch {
-    return initialState();
+    return initialState(FIXTURE);
   }
 }
 
@@ -36,7 +36,7 @@ function prefersReducedMotion() {
 
 export function useDemo() {
   const [state, rawDispatch] = useReducer(reducer, undefined, load);
-  const [revealed, setRevealed] = useState(state.stage === 'detected' ? 0 : FINDING_COUNT);
+  const [revealed, setRevealed] = useState(state.stage === 'new' ? 0 : FINDING_COUNT);
   const timers = useRef<number[]>([]);
 
   const clearTimers = () => {
@@ -55,7 +55,7 @@ export function useDemo() {
 
   // Reveal completed checks in order, then settle. Instant with reduced motion.
   useEffect(() => {
-    if (state.stage === 'detected') {
+    if (state.stage === 'new') {
       setRevealed(0);
       return;
     }

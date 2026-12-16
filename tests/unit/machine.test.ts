@@ -3,103 +3,111 @@ import { FIXTURE } from '../../src/domain/fixture';
 import { type Action, type DemoState, hydrate, initialState, makeReducer } from '../../src/state/machine';
 
 const reducer = makeReducer(FIXTURE);
-const run = (actions: Action[], start: DemoState = initialState()) => actions.reduce(reducer, start);
+const init = () => initialState(FIXTURE);
+const run = (actions: Action[], start: DemoState = init()) => actions.reduce(reducer, start);
 
-const investigate = (s: DemoState) => {
-  const a = reducer(s, { type: 'INVESTIGATE' });
+const investigated = () => {
+  const a = reducer({ ...init(), introOpen: false }, { type: 'OPEN_CASE' });
   return reducer(a, { type: 'INVESTIGATION_COMPLETE', runId: a.runId! });
 };
-const toApproved = () =>
-  run(
-    [
-      { type: 'REVIEW_PLAN' },
-      { type: 'REQUEST_APPROVAL' },
-      { type: 'SET_CONFIRMATION', field: 'audience', value: true },
-      { type: 'SET_CONFIRMATION', field: 'offer', value: true },
-      { type: 'APPROVE' },
-    ],
-    investigate(initialState()),
-  );
+const approve: Action[] = [
+  { type: 'SET_CONFIRMATION', field: 'audience', value: true },
+  { type: 'SET_CONFIRMATION', field: 'offer', value: true },
+  { type: 'APPROVE' },
+];
+const toApproved = () => run([{ type: 'REVIEW_PLAN' }, { type: 'REQUEST_APPROVAL' }, ...approve], investigated());
 
 describe('state machine', () => {
-  it('walks the happy path to measured', () => {
-    const s = run([{ type: 'LAUNCH' }, { type: 'SHOW_RESULTS' }], toApproved());
+  it('starts on the dashboard with the intro open', () => {
+    expect(init()).toMatchObject({ view: 'dashboard', stage: 'new', introOpen: true });
+    expect(reducer(init(), { type: 'CLOSE_INTRO' }).introOpen).toBe(false);
+  });
+
+  it('walks the happy path, including going bigger, to measured', () => {
+    const s = run([{ type: 'LAUNCH' }, { type: 'EXPAND' }, { type: 'REMIND' }, { type: 'SHOW_RESULTS' }], toApproved());
     expect(s.stage).toBe('measured');
     expect(s.sendCount).toBe(6736);
     expect(s.sendRecords).toBe(1);
+    expect(s.run).toEqual({ initialOwners: 3368, expandedOwners: 3368, reminded: true });
   });
 
-  it('0 → 72 → 0 holds then restores ready', () => {
-    let s = investigate(initialState());
-    expect(s.stage).toBe('ready');
-    s = reducer(s, { type: 'SET_INTAKE', value: 72 });
-    expect(s.stage).toBe('held');
-    expect(reducer(s, { type: 'REVIEW_PLAN' }).stage).toBe('held');
-    s = reducer(s, { type: 'SET_INTAKE', value: 0 });
-    expect(s.stage).toBe('ready');
+  it('leaving for the dashboard keeps the case where it was', () => {
+    const s = run([{ type: 'REVIEW_PLAN' }, { type: 'GO_DASHBOARD' }], investigated());
+    expect(s).toMatchObject({ view: 'dashboard', stage: 'review' });
+    expect(reducer(s, { type: 'OPEN_CASE' })).toMatchObject({ view: 'case', stage: 'review' });
   });
 
-  it('an input change after approval invalidates it and bumps the version', () => {
-    let s = toApproved();
-    expect(s.approvedVersion).toBe(1);
-    s = run([{ type: 'SET_INTAKE', value: 72 }, { type: 'SET_INTAKE', value: 0 }], s);
-    expect(s.stage).toBe('ready');
-    expect(s.approvedVersion).toBeNull();
-    expect(s.proposalVersion).toBe(2);
-    const launched = reducer(s, { type: 'LAUNCH' });
-    expect(launched.sendCount).toBe(0);
-    expect(launched.stage).toBe('ready');
+  it('plan edits only apply during review', () => {
+    let s = run([{ type: 'REVIEW_PLAN' }, { type: 'TOGGLE_OFFER', id: 'b20' }, { type: 'TOGGLE_CHANNEL', id: 'ads' }, { type: 'SET_TEST_SIZE', owners: 6736 }], investigated());
+    expect(s.plan.offers.b20.included).toBe(true);
+    expect(s.plan.channels.ads).toBe(true);
+    expect(s.plan.testSize).toBe(6736);
+    expect(reducer(s, { type: 'SET_TEST_SIZE', owners: 1234 }).plan.testSize).toBe(6736);
+    s = reducer(s, { type: 'REQUEST_APPROVAL' });
+    expect(reducer(s, { type: 'TOGGLE_OFFER', id: 'b5' }).plan.offers.b5.included).toBe(false);
   });
 
-  it('approval needs both confirmations', () => {
-    let s = run([{ type: 'REVIEW_PLAN' }, { type: 'REQUEST_APPROVAL' }, { type: 'SET_CONFIRMATION', field: 'offer', value: true }], investigate(initialState()));
-    expect(reducer(s, { type: 'APPROVE' }).stage).toBe('pending');
-    s = reducer(s, { type: 'SET_CONFIRMATION', field: 'audience', value: true });
-    expect(reducer(s, { type: 'APPROVE' }).stage).toBe('approved');
-  });
-
-  it('return for revision clears approvals', () => {
-    const s = run(
-      [{ type: 'REVIEW_PLAN' }, { type: 'REQUEST_APPROVAL' }, { type: 'SET_CONFIRMATION', field: 'offer', value: true }, { type: 'RETURN_FOR_REVISION' }],
-      investigate(initialState()),
-    );
+  it('an invalid plan cannot be sent for approval', () => {
+    const s = run([{ type: 'REVIEW_PLAN' }, { type: 'TOGGLE_OFFER', id: 'b10' }, { type: 'REQUEST_APPROVAL' }], investigated());
     expect(s.stage).toBe('review');
+    expect(s.notice).toMatch(/offer/);
+  });
+
+  it('approval needs both confirmations and records the approved maximum', () => {
+    let s = run([{ type: 'REVIEW_PLAN' }, { type: 'REQUEST_APPROVAL' }, { type: 'SET_CONFIRMATION', field: 'offer', value: true }], investigated());
+    expect(reducer(s, { type: 'APPROVE' }).stage).toBe('pending');
+    s = run([{ type: 'SET_REVIEWER_MAX', owners: 3368 }, { type: 'SET_CONFIRMATION', field: 'audience', value: true }, { type: 'APPROVE' }], s);
+    expect(s).toMatchObject({ stage: 'approved', approvedMax: 3368, approvedVersion: 1 });
+    expect(reducer(s, { type: 'SET_REVIEWER_MAX', owners: 1684 }).approvedMax).toBe(3368);
+  });
+
+  it('a changed plan after revision goes back as a new version', () => {
+    let s = run([{ type: 'REVIEW_PLAN' }, { type: 'REQUEST_APPROVAL' }, { type: 'RETURN_FOR_REVISION' }], investigated());
+    expect(s.stage).toBe('review');
+    expect(reducer(s, { type: 'REQUEST_APPROVAL' }).proposalVersion).toBe(1);
+    s = run([{ type: 'TOGGLE_CHANNEL', id: 'ads' }, { type: 'REQUEST_APPROVAL' }], s);
+    expect(s.proposalVersion).toBe(2);
     expect(s.approvals).toEqual({ audience: false, offer: false });
   });
 
+  it('revising an approved plan clears the approval', () => {
+    const s = reducer(toApproved(), { type: 'REVISE_PLAN' });
+    expect(s).toMatchObject({ stage: 'review', approvedVersion: null, approvedMax: null });
+    expect(reducer(s, { type: 'LAUNCH' }).sendCount).toBe(0);
+  });
+
   it('launch without approval is rejected and records no send', () => {
-    const s = reducer(investigate(initialState()), { type: 'LAUNCH' });
+    const s = reducer(investigated(), { type: 'LAUNCH' });
     expect(s.sendCount).toBe(0);
     expect(s.notice).toMatch(/Launch rejected/);
   });
 
   it('a second launch is rejected without changing the send count', () => {
-    const once = reducer(toApproved(), { type: 'LAUNCH' });
-    const twice = reducer(once, { type: 'LAUNCH' });
-    expect(twice.sendCount).toBe(6736);
+    const twice = run([{ type: 'LAUNCH' }, { type: 'LAUNCH' }], toApproved());
+    expect(twice.sendCount).toBe(3368);
     expect(twice.sendRecords).toBe(1);
-    expect(twice.stage).toBe('running');
   });
 
-  it('inputs are locked after launch', () => {
-    const s = reducer(reducer(toApproved(), { type: 'LAUNCH' }), { type: 'SET_INTAKE', value: 72 });
-    expect(s.intake).toBe(0);
-    expect(s.stage).toBe('running');
+  it('cannot expand past the approved maximum, or twice', () => {
+    const limited = run([{ type: 'REVIEW_PLAN' }, { type: 'REQUEST_APPROVAL' }, { type: 'SET_REVIEWER_MAX', owners: 3368 }, ...approve, { type: 'LAUNCH' }, { type: 'EXPAND' }], investigated());
+    expect(limited.sendCount).toBe(3368);
+    expect(limited.notice).toMatch(/approved maximum/);
+    const twice = run([{ type: 'LAUNCH' }, { type: 'EXPAND' }, { type: 'EXPAND' }], toApproved());
+    expect(twice.sendCount).toBe(6736);
   });
 
   it('a stale investigation completion after reset cannot resurrect a result', () => {
-    const investigating = reducer(initialState(), { type: 'INVESTIGATE' });
+    const investigating = reducer(init(), { type: 'OPEN_CASE' });
     const reset = reducer(investigating, { type: 'RESET' });
-    const stale = reducer(reset, { type: 'INVESTIGATION_COMPLETE', runId: investigating.runId! });
-    expect(stale.stage).toBe('detected');
-    const again = reducer(stale, { type: 'INVESTIGATE' });
+    expect(reducer(reset, { type: 'INVESTIGATION_COMPLETE', runId: investigating.runId! }).stage).toBe('new');
+    const again = reducer(reset, { type: 'OPEN_CASE' });
     expect(again.runId).not.toBe(investigating.runId);
     expect(reducer(again, { type: 'INVESTIGATION_COMPLETE', runId: investigating.runId! }).stage).toBe('investigating');
   });
 
-  it('hydrate rejects corrupted state', () => {
-    expect(hydrate({ schema: 1, stage: 'nope' })).toBeNull();
-    expect(hydrate({ ...initialState(), stage: 'running', sendRecords: 0 })).toBeNull();
-    expect(hydrate(JSON.parse(JSON.stringify(toApproved())))?.stage).toBe('approved');
+  it('hydrate rejects corrupted or older state', () => {
+    expect(hydrate(FIXTURE, { schema: 1, stage: 'detected' })).toBeNull();
+    expect(hydrate(FIXTURE, { ...init(), stage: 'running', sendRecords: 0 })).toBeNull();
+    expect(hydrate(FIXTURE, JSON.parse(JSON.stringify(toApproved())))?.stage).toBe('approved');
   });
 });

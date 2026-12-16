@@ -1,90 +1,106 @@
-import { assignment } from '../domain/calc';
-import type { Fixture, IntakeChoice } from '../domain/fixture';
-import { INTAKE_CHOICES } from '../domain/fixture';
-import { checkLaunch, evaluateReadiness } from '../domain/guards';
+import { type EmailCopy, type Plan, type Run, defaultPlan, testSizeOptions } from '../domain/calc';
+import type { ChannelId, Fixture, OfferId } from '../domain/fixture';
+import { checkExpand, checkLaunch, evaluateReadiness, planProblems } from '../domain/guards';
 
 /**
- * One reducer, explicit states:
- * detected → investigating → ready | held → review → pending → approved → running → measured
+ * One reducer, explicit stages for the featured case:
+ * new → investigating → ready | blocked → review → pending → approved → running → measured
+ * `view` decides whether the dashboard or the case is on screen; it never changes the stage.
  * Transitions are enforced here; buttons only mirror what the reducer allows.
  */
-export type Stage =
-  | 'detected'
-  | 'investigating'
-  | 'ready'
-  | 'held'
-  | 'review'
-  | 'pending'
-  | 'approved'
-  | 'running'
-  | 'measured';
-
-export const STAGES: Stage[] = ['detected', 'investigating', 'ready', 'held', 'review', 'pending', 'approved', 'running', 'measured'];
+export type Stage = 'new' | 'investigating' | 'ready' | 'blocked' | 'review' | 'pending' | 'approved' | 'running' | 'measured';
+export const STAGES: Stage[] = ['new', 'investigating', 'ready', 'blocked', 'review', 'pending', 'approved', 'running', 'measured'];
 
 export type Role = 'Growth manager' | 'Brand reviewer (simulated)' | 'Agent (simulated)' | 'System';
 
 export interface LogEntry {
-  at: number; // simulated minutes since case opened
+  at: number; // simulated minutes from the start of day 0
   role: Role;
   version: number;
   text: string;
 }
 
 export interface DemoState {
-  schema: 1;
+  schema: 2;
   epoch: number;
   runId: number | null;
+  introOpen: boolean;
+  view: 'dashboard' | 'case';
   stage: Stage;
-  intake: IntakeChoice;
+  plan: Plan;
   proposalVersion: number;
+  submittedPlan: string | null;
   approvals: { audience: boolean; offer: boolean };
+  reviewerMax: number;
   approvedVersion: number | null;
+  approvedMax: number | null;
   sendCount: number;
   sendRecords: number;
+  run: Run | null;
   clock: number;
   log: LogEntry[];
   notice: string | null;
 }
 
 export type Action =
-  | { type: 'INVESTIGATE' }
+  | { type: 'CLOSE_INTRO' }
+  | { type: 'OPEN_INTRO' }
+  | { type: 'OPEN_CASE' }
+  | { type: 'GO_DASHBOARD' }
   | { type: 'INVESTIGATION_COMPLETE'; runId: number }
-  | { type: 'SET_INTAKE'; value: IntakeChoice }
   | { type: 'REVIEW_PLAN' }
+  | { type: 'TOGGLE_OFFER'; id: OfferId }
+  | { type: 'SET_WEIGHT'; id: OfferId; weight: number }
+  | { type: 'TOGGLE_CHANNEL'; id: ChannelId }
+  | { type: 'SET_TEST_SIZE'; owners: number }
+  | { type: 'EDIT_EMAIL'; id: OfferId; copy: EmailCopy }
+  | { type: 'RESET_EMAIL'; id: OfferId }
   | { type: 'REQUEST_APPROVAL' }
   | { type: 'SET_CONFIRMATION'; field: 'audience' | 'offer'; value: boolean }
+  | { type: 'SET_REVIEWER_MAX'; owners: number }
   | { type: 'APPROVE' }
   | { type: 'RETURN_FOR_REVISION' }
+  | { type: 'REVISE_PLAN' }
   | { type: 'LAUNCH' }
+  | { type: 'EXPAND' }
+  | { type: 'REMIND' }
   | { type: 'SHOW_RESULTS' }
   | { type: 'RESET' };
 
 export const DAY = 24 * 60;
+export const SNAPSHOT_DAY = 5;
 export const RESULTS_DAY = 45;
 
-export function initialState(epoch = 0): DemoState {
+export function initialState(f: Fixture, epoch = 0): DemoState {
+  const plan = defaultPlan(f);
   return {
-    schema: 1,
+    schema: 2,
     epoch,
     runId: null,
-    stage: 'detected',
-    intake: 0,
+    introOpen: true,
+    view: 'dashboard',
+    stage: 'new',
+    plan,
     proposalVersion: 1,
+    submittedPlan: null,
     approvals: { audience: false, offer: false },
+    reviewerMax: maxOption(f),
     approvedVersion: null,
+    approvedMax: null,
     sendCount: 0,
     sendRecords: 0,
+    run: null,
     clock: 9 * 60,
     log: [],
     notice: null,
   };
 }
 
-const PRE_LAUNCH: Stage[] = ['investigating', 'ready', 'held', 'review', 'pending', 'approved'];
-const PROPOSAL_STAGES: Stage[] = ['review', 'pending', 'approved'];
+const maxOption = (f: Fixture) => testSizeOptions(f)[testSizeOptions(f).length - 1].owners;
+const fmt = (n: number) => n.toLocaleString('en-US');
 
 export function makeReducer(f: Fixture) {
-  const settle = (intake: IntakeChoice): Stage => (evaluateReadiness(f, intake).kind === 'ready' ? 'ready' : 'held');
+  const sizes = testSizeOptions(f).map((o) => o.owners);
 
   return function reducer(state: DemoState, action: Action): DemoState {
     const log = (s: DemoState, role: Role, text: string, advance = 1): DemoState => ({
@@ -92,122 +108,177 @@ export function makeReducer(f: Fixture) {
       clock: s.clock + advance,
       log: [...s.log, { at: s.clock + advance, role, version: s.proposalVersion, text }],
     });
+    const editPlan = (fn: (p: Plan) => Plan): DemoState => (state.stage === 'review' ? { ...state, plan: fn(state.plan), notice: null } : state);
 
     switch (action.type) {
-      case 'INVESTIGATE': {
-        if (state.stage !== 'detected') return state;
+      case 'CLOSE_INTRO':
+        return { ...state, introOpen: false };
+      case 'OPEN_INTRO':
+        return { ...state, introOpen: true };
+
+      case 'GO_DASHBOARD':
+        return { ...state, view: 'dashboard', notice: null };
+
+      case 'OPEN_CASE': {
+        if (state.stage !== 'new') return { ...state, view: 'case' };
         const runId = state.epoch * 1000 + state.log.length + 1;
-        return log({ ...state, stage: 'investigating', runId, notice: null }, 'Growth manager', 'Asked the agent to investigate the shortage.');
+        return log({ ...state, view: 'case', stage: 'investigating', runId }, 'Growth manager', 'Opened the Alder Ridge insulated jacket opportunity.');
       }
 
       case 'INVESTIGATION_COMPLETE': {
-        // A stale timer (e.g. from before a reset) can never resurrect an old result.
+        // A stale timer (for example from before a reset) can never resurrect an old result.
         if (state.stage !== 'investigating' || action.runId !== state.runId) return state;
-        const stage = settle(state.intake);
+        const ready = evaluateReadiness(f).kind === 'ready';
         return log(
-          { ...state, stage },
+          { ...state, stage: ready ? 'ready' : 'blocked' },
           'Agent (simulated)',
-          stage === 'ready' ? 'Completed 5 checks. Recommended a capped trade-in test.' : 'Completed 5 checks. Recommended holding outreach.',
+          ready ? 'Completed 3 checks. Recommended testing trade-in bonuses.' : 'Completed 3 checks. Outreach is blocked.',
           2,
         );
       }
 
-      case 'SET_INTAKE': {
-        if (!INTAKE_CHOICES.includes(action.value)) return state;
-        if (!PRE_LAUNCH.includes(state.stage) || state.sendCount > 0) {
-          return { ...state, notice: 'Inputs are locked after launch.' };
-        }
-        if (action.value === state.intake) return state;
-        if (state.stage === 'investigating') return { ...state, intake: action.value };
+      case 'REVIEW_PLAN':
+        if (state.stage !== 'ready') return state;
+        return log({ ...state, stage: 'review' }, 'Growth manager', 'Opened the trade-in plan.', 3);
 
-        const hadProposal = PROPOSAL_STAGES.includes(state.stage);
-        const hadApproval = state.approvedVersion !== null || state.approvals.audience || state.approvals.offer;
-        let next: DemoState = {
-          ...state,
-          intake: action.value,
-          stage: settle(action.value),
-          approvals: { audience: false, offer: false },
-          approvedVersion: null,
-          proposalVersion: hadProposal ? state.proposalVersion + 1 : state.proposalVersion,
-          notice: hadApproval ? 'Input changed before launch. The previous approval no longer applies.' : null,
-        };
-        next = log(next, 'Growth manager', `Changed matching units in intake to ${action.value}.`);
-        if (hadApproval) next = log(next, 'System', `Approval for v${state.proposalVersion} invalidated. Returned to investigation.`, 0);
-        return next;
+      case 'TOGGLE_OFFER':
+        return editPlan((p) => ({ ...p, offers: { ...p.offers, [action.id]: { ...p.offers[action.id], included: !p.offers[action.id].included } } }));
+      case 'SET_WEIGHT': {
+        const weight = Math.max(0, Math.min(100, Math.round(action.weight)));
+        return editPlan((p) => ({ ...p, offers: { ...p.offers, [action.id]: { ...p.offers[action.id], weight } } }));
       }
-
-      case 'REVIEW_PLAN': {
-        if (state.stage !== 'ready' || evaluateReadiness(f, state.intake).kind !== 'ready') return state;
-        return log({ ...state, stage: 'review', notice: null }, 'Growth manager', 'Opened the trade-in plan for review.', 3);
-      }
+      case 'TOGGLE_CHANNEL':
+        return editPlan((p) => ({ ...p, channels: { ...p.channels, [action.id]: !p.channels[action.id] } }));
+      case 'SET_TEST_SIZE':
+        if (!sizes.includes(action.owners)) return state;
+        return editPlan((p) => ({ ...p, testSize: action.owners }));
+      case 'EDIT_EMAIL':
+        return editPlan((p) => ({ ...p, emails: { ...p.emails, [action.id]: action.copy } }));
+      case 'RESET_EMAIL':
+        return editPlan((p) => {
+          const emails = { ...p.emails };
+          delete emails[action.id];
+          return { ...p, emails };
+        });
 
       case 'REQUEST_APPROVAL': {
         if (state.stage !== 'review') return state;
+        const problems = planProblems(f, state.plan);
+        if (problems.length) return { ...state, notice: problems[0] };
+        const serialized = JSON.stringify(state.plan);
+        const version = state.submittedPlan !== null && state.submittedPlan !== serialized ? state.proposalVersion + 1 : state.proposalVersion;
+        const reviewerMax = Math.max(state.plan.testSize, maxOption(f));
         return log(
-          { ...state, stage: 'pending', approvals: { audience: false, offer: false }, approvedVersion: null, notice: null },
+          {
+            ...state,
+            stage: 'pending',
+            proposalVersion: version,
+            submittedPlan: serialized,
+            approvals: { audience: false, offer: false },
+            reviewerMax,
+            approvedVersion: null,
+            approvedMax: null,
+            notice: null,
+          },
           'Growth manager',
-          `Requested brand approval for proposal v${state.proposalVersion}. No one was contacted.`,
+          `Requested brand approval for proposal v${version}. No one was contacted.`,
           6,
         );
       }
 
-      case 'SET_CONFIRMATION': {
+      case 'SET_CONFIRMATION':
         if (state.stage !== 'pending') return state;
         return { ...state, approvals: { ...state.approvals, [action.field]: action.value } };
-      }
 
-      case 'APPROVE': {
+      case 'SET_REVIEWER_MAX':
+        if (state.stage !== 'pending' || !sizes.includes(action.owners) || action.owners < state.plan.testSize) return state;
+        return { ...state, reviewerMax: action.owners };
+
+      case 'APPROVE':
         if (state.stage !== 'pending' || !state.approvals.audience || !state.approvals.offer) return state;
         return log(
-          { ...state, stage: 'approved', approvedVersion: state.proposalVersion },
+          { ...state, stage: 'approved', approvedVersion: state.proposalVersion, approvedMax: state.reviewerMax },
           'Brand reviewer (simulated)',
-          `Approved offer and audience for v${state.proposalVersion}.`,
+          `Approved v${state.proposalVersion}: start with ${fmt(state.plan.testSize)} owners, up to ${fmt(state.reviewerMax)}.`,
           42,
         );
-      }
 
-      case 'RETURN_FOR_REVISION': {
+      case 'RETURN_FOR_REVISION':
         if (state.stage !== 'pending') return state;
         return log(
-          { ...state, stage: 'review', approvals: { audience: false, offer: false }, approvedVersion: null },
+          { ...state, stage: 'review', approvals: { audience: false, offer: false }, approvedVersion: null, approvedMax: null },
           'Brand reviewer (simulated)',
-          `Returned v${state.proposalVersion} for revision. Approvals cleared.`,
+          `Returned v${state.proposalVersion} for revision.`,
           18,
         );
-      }
+
+      case 'REVISE_PLAN':
+        if (state.stage !== 'approved') return state;
+        return log(
+          { ...state, stage: 'review', approvals: { audience: false, offer: false }, approvedVersion: null, approvedMax: null },
+          'Growth manager',
+          `Reopened the plan. Approval for v${state.proposalVersion} no longer applies.`,
+        );
 
       case 'LAUNCH': {
         const check =
           state.stage === 'approved'
-            ? checkLaunch(f, state.intake, {
+            ? checkLaunch(f, state.plan, {
                 approvedVersion: state.approvedVersion,
                 proposalVersion: state.proposalVersion,
+                approvedMax: state.approvedMax,
                 sendCount: state.sendCount,
-                reservations: 0,
               })
             : ({ ok: false, reason: state.sendCount > 0 ? 'A send is already recorded for this proposal.' : 'Brand approval is missing.' } as const);
-        if (!check.ok) {
-          // Rejected: send count is never changed.
-          return log({ ...state, notice: `Launch rejected. ${check.reason}` }, 'System', `Launch rejected. ${check.reason}`, 0);
-        }
-        const a = assignment(f);
-        const launched = log(
-          { ...state, stage: 'running', sendCount: a.outreach, sendRecords: state.sendRecords + 1, notice: null },
+        if (!check.ok) return log({ ...state, notice: `Launch rejected. ${check.reason}` }, 'System', `Launch rejected. ${check.reason}`, 0);
+        const owners = state.plan.testSize;
+        let next = log(
+          {
+            ...state,
+            stage: 'running',
+            sendCount: owners,
+            sendRecords: state.sendRecords + 1,
+            run: { initialOwners: owners, expandedOwners: 0, reminded: false },
+            notice: null,
+          },
           'Growth manager',
-          `Launched simulated test of v${state.proposalVersion}: ${a.outreach.toLocaleString('en-US')} simulated emails, ${a.holdout.toLocaleString('en-US')} held out.`,
+          `Launched v${state.proposalVersion} to ${fmt(owners)} owners. ${fmt(f.case.audience.holdout)} held out.`,
           5,
         );
-        return log(launched, 'System', `Pre-launch recheck passed: intake ${state.intake}, permissions current, cap ${f.offer.reservationCap}.`, 0);
+        next = { ...next, clock: SNAPSHOT_DAY * DAY + 9 * 60 };
+        return { ...next, log: [...next.log, { at: next.clock, role: 'System', version: next.proposalVersion, text: `Jumped to day ${SNAPSHOT_DAY}.` }] };
+      }
+
+      case 'EXPAND': {
+        if (state.stage !== 'running' || !state.run) return state;
+        const check = checkExpand(state.sendCount, state.approvedMax, state.run.expandedOwners > 0);
+        if (!check.ok) return { ...state, notice: check.reason };
+        const extra = state.approvedMax! - state.sendCount;
+        return log(
+          { ...state, sendCount: state.sendCount + extra, run: { ...state.run, expandedOwners: extra }, notice: null },
+          'Growth manager',
+          `Expanded the test to ${fmt(extra)} more owners, within the approved ${fmt(state.approvedMax!)}.`,
+        );
+      }
+
+      case 'REMIND': {
+        if (state.stage !== 'running' || !state.run || state.run.reminded) return state;
+        return log({ ...state, run: { ...state.run, reminded: true } }, 'Growth manager', 'Sent one reminder to owners who opened but haven’t signed up.');
       }
 
       case 'SHOW_RESULTS': {
         if (state.stage !== 'running') return state;
-        const next = { ...state, stage: 'measured' as const, clock: RESULTS_DAY * DAY + 9 * 60 };
-        return { ...next, log: [...next.log, { at: next.clock, role: 'System', version: state.proposalVersion, text: 'Jumped to day 45. Results measured against the holdout.' }] };
+        const clock = RESULTS_DAY * DAY + 9 * 60;
+        return {
+          ...state,
+          stage: 'measured',
+          clock,
+          log: [...state.log, { at: clock, role: 'System', version: state.proposalVersion, text: `Jumped to day ${RESULTS_DAY}. Results measured against the holdout.` }],
+        };
       }
 
       case 'RESET':
-        return initialState(state.epoch + 1);
+        return initialState(f, state.epoch + 1);
 
       default:
         return state;
@@ -218,18 +289,16 @@ export function makeReducer(f: Fixture) {
 export function formatClock(minutes: number): string {
   const day = Math.floor(minutes / DAY);
   const m = minutes % DAY;
-  const hh = String(Math.floor(m / 60)).padStart(2, '0');
-  const mm = String(m % 60).padStart(2, '0');
-  return `Day ${day} · ${hh}:${mm}`;
+  return `Day ${day} · ${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 }
 
 /** Validates persisted state so a corrupted or older session can never put the UI in a bad place. */
-export function hydrate(raw: unknown): DemoState | null {
+export function hydrate(f: Fixture, raw: unknown): DemoState | null {
   if (!raw || typeof raw !== 'object') return null;
   const s = raw as Partial<DemoState>;
-  if (s.schema !== 1 || !STAGES.includes(s.stage as Stage)) return null;
-  if (!INTAKE_CHOICES.includes(s.intake as IntakeChoice)) return null;
-  if (typeof s.proposalVersion !== 'number' || typeof s.sendCount !== 'number' || !Array.isArray(s.log)) return null;
-  if ((s.stage === 'running' || s.stage === 'measured') && s.sendRecords !== 1) return null;
-  return { ...initialState(), ...s } as DemoState;
+  if (s.schema !== 2 || !STAGES.includes(s.stage as Stage)) return null;
+  if (s.view !== 'dashboard' && s.view !== 'case') return null;
+  if (!s.plan || typeof s.proposalVersion !== 'number' || typeof s.sendCount !== 'number' || !Array.isArray(s.log)) return null;
+  if ((s.stage === 'running' || s.stage === 'measured') && (s.sendRecords !== 1 || !s.run)) return null;
+  return { ...initialState(f), ...s } as DemoState;
 }

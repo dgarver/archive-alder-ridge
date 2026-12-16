@@ -1,9 +1,23 @@
-import { forwardRef } from 'react';
-import { assignment, creditExposure, forecast, num, results, resultRecommendation, signedUsd, timeline, usd, audienceWaterfall } from '../domain/calc';
+import { forwardRef, useEffect, useState, type ReactNode } from 'react';
+import {
+  allocate,
+  audienceWaterfall,
+  demandSummary,
+  downside,
+  featuredEstimate,
+  forecastPlan,
+  num,
+  offerById,
+  resultRecommendation,
+  signedUsd,
+  simulateResults,
+  testSizeOptions,
+  usd,
+} from '../domain/calc';
 import { FIXTURE as F } from '../domain/fixture';
-import { checkLaunch, evaluateReadiness } from '../domain/guards';
+import { checkLaunch, evaluateReadiness, planProblems } from '../domain/guards';
 import { formatClock, type Action, type DemoState } from '../state/machine';
-import { DAY_ONE } from './Panels';
+import { testSnapshot } from './Panels';
 
 interface Props {
   state: DemoState;
@@ -11,12 +25,13 @@ interface Props {
   dispatch: (a: Action) => void;
 }
 
-/** The narrow column: current decision, its supporting numbers and the one dominant action. */
+/** The narrow column: the current decision, its supporting numbers and one dominant action. */
 export const Decision = forwardRef<HTMLHeadingElement, Props>(function Decision({ state, revealed, dispatch }, headingRef) {
   const reviewer = state.stage === 'pending';
+  const armed = useArmed(state.stage);
   return (
-    <aside className={`decision ${reviewer ? 'reviewer' : ''}`} aria-labelledby="decision-h" data-stage={state.stage}>
-      <p className="eyebrow">{reviewer ? 'Simulated brand reviewer view · Alder Ridge' : 'Current decision · Growth manager'}</p>
+    <aside className={`decision ${reviewer ? 'reviewer' : ''} ${armed ? '' : 'arming'}`} aria-labelledby="decision-h" data-stage={state.stage}>
+      <p className="eyebrow">{reviewer ? 'Simulated brand reviewer · Alder Ridge' : 'Current decision · Growth manager'}</p>
       <Body state={state} revealed={revealed} dispatch={dispatch} headingRef={headingRef} />
       {state.notice && (
         <p className="notice" role="alert">
@@ -28,7 +43,27 @@ export const Decision = forwardRef<HTMLHeadingElement, Props>(function Decision(
   );
 });
 
-function H({ children, headingRef }: { children: React.ReactNode; headingRef: React.ForwardedRef<HTMLHeadingElement> }) {
+/**
+ * A new primary action replaces the old one in the same spot. Ignore pointer clicks for a
+ * moment after each stage change, so a double-click on Launch can't also skip day 5.
+ */
+const ARM_MS = 500;
+function useArmed(stage: string) {
+  const [armed, setArmed] = useState(true);
+  const [seen, setSeen] = useState(stage);
+  if (seen !== stage) {
+    setSeen(stage);
+    setArmed(false);
+  }
+  useEffect(() => {
+    if (armed) return;
+    const t = window.setTimeout(() => setArmed(true), ARM_MS);
+    return () => window.clearTimeout(t);
+  }, [armed]);
+  return armed;
+}
+
+function H({ children, headingRef }: { children: ReactNode; headingRef: React.ForwardedRef<HTMLHeadingElement> }) {
   return (
     <h2 id="decision-h" ref={headingRef} tabIndex={-1} className="decision-h">
       {children}
@@ -42,156 +77,133 @@ function Numbers({ items }: { items: [string, string][] }) {
       {items.map(([k, v]) => (
         <div key={k}>
           <dt>{k}</dt>
-          <dd className="num">{v}</dd>
+          <dd>{v}</dd>
         </div>
       ))}
     </dl>
   );
 }
 
+function planLabel(state: DemoState) {
+  const offers = allocate(state.plan, state.plan.testSize).map((g) => `$${offerById(F, g.id).bonus}`);
+  const channels = F.channels.filter((c) => state.plan.channels[c.id]).map((c) => c.label.toLowerCase());
+  return `${offers.join(' + ')} bonus${offers.length > 1 ? 'es' : ''} by ${channels.join(' + ') || 'no channel'}`;
+}
+
 function Body({ state, revealed, dispatch, headingRef }: Props & { headingRef: React.ForwardedRef<HTMLHeadingElement> }) {
-  const readiness = evaluateReadiness(F, state.intake);
-  const fc = forecast(F);
-  const asg = assignment(F);
-  const exp = creditExposure(F);
+  const readiness = evaluateReadiness(F);
 
   switch (state.stage) {
-    case 'detected':
-      return (
-        <>
-          <H headingRef={headingRef}>Do we need more supply, or is inventory already on its way?</H>
-          <p>Shoppers couldn’t find a jacket in their size in {num(F.opening.unmatchedSessions)} sessions. Four matching jackets are live today.</p>
-          <button className="primary" onClick={() => dispatch({ type: 'INVESTIGATE' })}>
-            Investigate shortage
-          </button>
-          <p className="small muted">Checks demand, catalog, intake, season and owners before any offer.</p>
-        </>
-      );
-
+    case 'new':
     case 'investigating':
       return (
         <>
-          <H headingRef={headingRef}>Investigating the shortage</H>
-          <p role="status">{revealed} of 5 checks complete.</p>
-          <p className="small muted">The recommendation appears once every check is complete.</p>
+          <H headingRef={headingRef}>Is this a supply gap we can close?</H>
+          <p role="status">{revealed} of 3 checks complete.</p>
+          <p className="small muted">The agent checks demand and supply, inspection standards and who the brand can reach.</p>
         </>
       );
 
-    case 'ready':
-    case 'held':
-      if (readiness.kind === 'held') {
-        return (
-          <>
-            <span className="tag tag-warn">Hold</span>
-            <H headingRef={headingRef}>Hold outreach. Confirm when {readiness.units} jackets can go live.</H>
-            <p>
-              {readiness.units} matching jackets ({readiness.bySize.M} M, {readiness.bySize.L} L) are due for inspection tomorrow with no confirmed
-              listing date. They could cover the low end of the projected campaign yield.
-            </p>
-            <div className="task" aria-label="Drafted operations request">
-              <p className="task-label">Drafted request · Not sent</p>
-              <p>{readiness.task}</p>
-            </div>
-            <p className="small muted">
-              No external task is created. This is a temporary pause on uncertain supply, not a claim that {readiness.units} units satisfy{' '}
-              {num(F.opening.unmatchedSessions)} sessions. Set intake back to 0 to continue.
-            </p>
-          </>
-        );
-      }
-      if (readiness.kind === 'blocked') {
-        return (
-          <>
-            <span className="tag tag-warn">Blocked</span>
-            <H headingRef={headingRef}>Outreach blocked: evidence is missing.</H>
-            <ul>
-              {readiness.blockers.map((b) => (
-                <li key={b.code}>
-                  {b.missing} <strong>Owner: {b.team}.</strong>
-                </li>
-              ))}
-            </ul>
-          </>
-        );
-      }
-      if (readiness.kind === 'no_campaign') {
-        return (
-          <>
-            <span className="tag tag-warn">No campaign</span>
-            <H headingRef={headingRef}>Recommend no campaign.</H>
-            <ul>{readiness.failing.map((x) => <li key={x}>{x}</li>)}</ul>
-          </>
-        );
-      }
+    case 'blocked':
+      return (
+        <>
+          <span className="tag tag-warn">Blocked</span>
+          <H headingRef={headingRef}>{readiness.kind === 'no_campaign' ? 'Recommend no campaign.' : 'Outreach is blocked.'}</H>
+          <ul className="small">
+            {readiness.kind === 'blocked' && readiness.blockers.map((b) => <li key={b.code}>{b.missing} Owner: {b.team}.</li>)}
+            {readiness.kind === 'no_campaign' && readiness.failing.map((x) => <li key={x}>{x}</li>)}
+          </ul>
+        </>
+      );
+
+    case 'ready': {
+      const est = featuredEstimate(F);
       return (
         <>
           <span className="tag tag-ok">Recommendation</span>
-          <H headingRef={headingRef}>{readiness.summary}</H>
+          <H headingRef={headingRef}>{readiness.kind === 'ready' ? readiness.summary : 'Review the findings.'}</H>
           <Numbers
             items={[
-              ['Matching units in intake', '0'],
-              ['Eligible owners', num(audienceWaterfall(F).eligible)],
-              ['Typical path', `${timeline(F).typicalDays} of ${F.season.sellingDaysRemaining} days`],
+              ['Unmet demand, next 6 weeks', `~${demandSummary(F).unmetJackets} jackets`],
+              ['Owners we can ask', num(audienceWaterfall(F).eligible)],
+              ['Best offer, all owners', `${signedUsd(est.benefit)} net`],
             ]}
           />
           <button className="primary" onClick={() => dispatch({ type: 'REVIEW_PLAN' })}>
-            Review trade-in plan
+            Review trade-in plans
           </button>
         </>
       );
+    }
 
-    case 'review':
+    case 'review': {
+      const fc = forecastPlan(F, state.plan);
+      const problems = planProblems(F, state.plan);
       return (
         <>
-          <span className="tag">Proposal v{state.proposalVersion} · Manager review</span>
-          <H headingRef={headingRef}>$10 trade-in bonus, capped at {F.offer.reservationCap} reservations</H>
+          <span className="tag">Proposal v{state.proposalVersion} · Your plan</span>
+          <H headingRef={headingRef}>
+            {planLabel(state)}, starting with {num(state.plan.testSize)} owners
+          </H>
           <Numbers
             items={[
-              ['Forecast lift vs. doing nothing', signedUsd(fc.lift)],
-              ['Cost of doing nothing', `${usd(fc.lift)} forgone`],
-              ['Cap on extra credit', usd(exp.maxExtraCredit)],
-              ['Downside (90 accepted, 55 sold)', signedUsd(fc.downsideLift)],
+              ['Forecast jackets', num(fc.accepted)],
+              ['Net benefit', signedUsd(fc.lift)],
+              ['Cost (bonus + outreach)', usd(fc.campaignCost)],
+              ['If jackets sell slower', signedUsd(downside(F, state.plan).lift)],
             ]}
           />
-          <button className="primary" onClick={() => dispatch({ type: 'REQUEST_APPROVAL' })}>
+          <button
+            className="primary"
+            disabled={problems.length > 0}
+            aria-describedby={problems.length ? 'plan-problems' : undefined}
+            onClick={() => dispatch({ type: 'REQUEST_APPROVAL' })}
+          >
             Request brand approval
           </button>
-          <p className="small muted">Hands this exact proposal to a simulated brand reviewer. Nothing is sent.</p>
+          {problems.length > 0 ? (
+            <p id="plan-problems" className="small notice-inline">
+              {problems.join(' ')}
+            </p>
+          ) : (
+            <p className="small muted">Sends this exact plan to Alder Ridge. Nothing goes to customers.</p>
+          )}
         </>
       );
+    }
 
     case 'pending': {
       const both = state.approvals.audience && state.approvals.offer;
+      const options = testSizeOptions(F).filter((o) => o.owners >= state.plan.testSize);
       return (
         <>
           <H headingRef={headingRef}>Approve proposal v{state.proposalVersion}?</H>
           <p className="small">No one has been contacted. Confirm each part separately.</p>
           <label className="confirm">
-            <input
-              type="checkbox"
-              checked={state.approvals.audience}
-              onChange={(e) => dispatch({ type: 'SET_CONFIRMATION', field: 'audience', value: e.target.checked })}
-            />
-            <span>
-              I confirm the audience: {num(asg.outreach)} contacted once, {num(asg.holdout)} held out, exclusions applied.
-            </span>
+            <input type="checkbox" checked={state.approvals.audience} onChange={(e) => dispatch({ type: 'SET_CONFIRMATION', field: 'audience', value: e.target.checked })} />
+            <span>I approve the audience: past buyers, with the exclusions and a holdout.</span>
           </label>
           <label className="confirm">
-            <input
-              type="checkbox"
-              checked={state.approvals.offer}
-              onChange={(e) => dispatch({ type: 'SET_CONFIRMATION', field: 'offer', value: e.target.checked })}
-            />
-            <span>
-              I confirm the offer: $10 bonus, {F.offer.reservationCap} reservations, {F.offer.claimWindowDays}-day claims, up to {usd(exp.maxExtraCredit)} extra credit.
-            </span>
+            <input type="checkbox" checked={state.approvals.offer} onChange={(e) => dispatch({ type: 'SET_CONFIRMATION', field: 'offer', value: e.target.checked })} />
+            <span>I approve the offer and the message: {planLabel(state)}.</span>
           </label>
+          <fieldset className="max-size">
+            <legend>Largest test we’ll allow</legend>
+            {options.map((o) => (
+              <label key={o.owners} className="confirm">
+                <input type="radio" name="reviewer-max" checked={state.reviewerMax === o.owners} onChange={() => dispatch({ type: 'SET_REVIEWER_MAX', owners: o.owners })} />
+                <span>
+                  {num(o.owners)} owners{o.owners === state.plan.testSize ? ' (the starting size, no expansion)' : ''}
+                </span>
+              </label>
+            ))}
+          </fieldset>
           <button className="primary" disabled={!both} aria-describedby={both ? undefined : 'approve-hint'} onClick={() => dispatch({ type: 'APPROVE' })}>
             Approve offer and audience
           </button>
           {!both && (
             <p id="approve-hint" className="small muted">
-              Both confirmations are required.
+              Both approvals are required.
             </p>
           )}
           <button className="secondary" onClick={() => dispatch({ type: 'RETURN_FOR_REVISION' })}>
@@ -202,92 +214,84 @@ function Body({ state, revealed, dispatch, headingRef }: Props & { headingRef: R
     }
 
     case 'approved': {
-      const check = checkLaunch(F, state.intake, {
+      const check = checkLaunch(F, state.plan, {
         approvedVersion: state.approvedVersion,
         proposalVersion: state.proposalVersion,
+        approvedMax: state.approvedMax,
         sendCount: state.sendCount,
-        reservations: 0,
       });
       return (
         <>
           <span className="tag tag-ok">Approved · v{state.approvedVersion}</span>
-          <H headingRef={headingRef}>Signed-off plan, ready to launch</H>
-          <ul className="checks">
-            <li>
-              <span className="tag tag-ok">OK</span> Matching units in intake: {state.intake}
-            </li>
-            <li>
-              <span className="tag tag-ok">OK</span> Permissions snapshot current
-            </li>
-            <li>
-              <span className="tag tag-ok">OK</span> Cap {F.offer.reservationCap}, 0 reserved
-            </li>
-            <li>
-              <span className={`tag ${check.ok ? 'tag-ok' : 'tag-warn'}`}>{check.ok ? 'OK' : 'Fail'}</span> Approval covers v{state.proposalVersion}
-            </li>
+          <H headingRef={headingRef}>Alder Ridge approved the plan.</H>
+          <ul className="checks small">
+            <li><span className={`tag ${check.ok ? 'tag-ok' : 'tag-warn'}`}>{check.ok ? 'OK' : 'Check'}</span> Approval covers this version</li>
+            <li><span className="tag tag-ok">OK</span> Start with {num(state.plan.testSize)}, up to {num(state.approvedMax ?? 0)} approved</li>
+            <li><span className="tag tag-ok">OK</span> Customer data and permissions are current</li>
           </ul>
-          <LaunchButton dispatch={dispatch} />
-          <p className="small muted">Rechecks intake, permissions and cap, then records one simulated send. No email leaves this page.</p>
+          <LaunchButton owners={state.plan.testSize} dispatch={dispatch} />
+          <p className="small muted">Records one simulated send. No email leaves this page.</p>
+          <button className="secondary" onClick={() => dispatch({ type: 'REVISE_PLAN' })}>
+            Revise plan
+          </button>
         </>
       );
     }
 
-    case 'running':
+    case 'running': {
+      const { s } = testSnapshot(state);
       return (
         <>
-          <span className="tag tag-ok">Running · Simulated</span>
+          <span className="tag tag-ok">Day 5 · Simulated</span>
           <H headingRef={headingRef}>
-            {num(asg.outreach)} simulated emails · {num(asg.holdout)} held out
+            {num(s.signups)} owners signed up in 5 days
           </H>
           <Numbers
             items={[
-              ['Reservations, day one', num(DAY_ONE.reservations)],
-              ['Bonus reserved', usd(DAY_ONE.bonusReserved)],
-              ['Duplicate · ineligible · opt-outs', `${DAY_ONE.duplicateContacts} · ${DAY_ONE.ineligibleSends} · ${DAY_ONE.optOuts}`],
+              ['Owners contacted', num(state.sendCount)],
+              ['Held out', num(F.case.audience.holdout)],
+              ['Projected jackets by day 45', `${s.projectedLow}–${s.projectedHigh}`],
             ]}
           />
           <button className="primary" onClick={() => dispatch({ type: 'SHOW_RESULTS' })}>
             View day 45 results
           </button>
-          <p className="small muted">An explicit time jump. No real waiting.</p>
+          <p className="small muted">An explicit time jump. Next steps in the panel apply before it.</p>
         </>
       );
+    }
 
     case 'measured': {
-      const r = results(F);
-      const rec = resultRecommendation(r.incrementalContribution);
+      const r = simulateResults(F, state.plan, state.run!);
+      const rec = resultRecommendation(r, r.groups.length > 1);
       return (
         <>
           <span className="tag tag-ok">Day 45 · Measured</span>
           <H headingRef={headingRef}>{rec.headline}</H>
           <p>
-            The offer earned an estimated <strong className="num">{usd(r.incrementalContribution)}</strong> more for the brand. We still need to check
-            whether these sales displaced other jackets.
+            The campaign earned an estimated <strong>{usd(r.incrementalContribution)}</strong> more for Alder Ridge and added {r.accepted} jackets. We still
+            need to check whether these sales took buyers from other jackets.
           </p>
-          <Numbers
-            items={[
-              ['Per owner, outreach vs. holdout', `${usd(r.perOwnerOutreach, 2)} vs. ${usd(r.perOwnerHoldout, 2)}`],
-              ['Accepted in outreach', num(r.outreach.accepted)],
-              ['Archive fee revenue, incremental', usd(r.incrementalArchiveFees)],
-            ]}
-          />
+          <button className="secondary" onClick={() => dispatch({ type: 'GO_DASHBOARD' })}>
+            Back to opportunities
+          </button>
         </>
       );
     }
   }
 }
 
-/** Guards against double-clicks visually; the reducer is the real guard. */
-function LaunchButton({ dispatch }: { dispatch: (a: Action) => void }) {
+/** Disables itself on click; the reducer is the real double-send guard. */
+function LaunchButton({ owners, dispatch }: { owners: number; dispatch: (a: Action) => void }) {
   return (
     <button
       className="primary"
       onClick={(e) => {
-        (e.currentTarget as HTMLButtonElement).disabled = true;
+        e.currentTarget.disabled = true;
         dispatch({ type: 'LAUNCH' });
       }}
     >
-      Launch simulated test
+      Launch test to {num(owners)} owners
     </button>
   );
 }

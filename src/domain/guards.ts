@@ -1,116 +1,115 @@
-import { claimReservations, creditExposure, forecast, normalizeCatalog, timeline } from './calc';
-import type { Fixture, IntakeChoice } from './fixture';
+import { type Plan, audienceWaterfall, claimSignups, forecastPlan, includedOffers, recommendedOffer, defaultPlan, timeline } from './calc';
+import type { Fixture } from './fixture';
 
 /** Snapshots older than this are stale for the purposes of this demo. */
 export const STALE_AFTER_MINUTES = 24 * 60;
 
+export const RECOMMENDATION = 'Test trade-in bonuses with eligible past buyers.';
+
 export interface Blocker {
-  code: 'inventory_snapshot' | 'size_mapping' | 'consent' | 'audience_snapshot' | 'assignment';
+  code: 'demand_snapshot' | 'consent' | 'audience_snapshot';
   missing: string;
   team: string;
 }
 
 export type Readiness =
   | { kind: 'blocked'; blockers: Blocker[] }
-  | { kind: 'held'; units: number; bySize: { M: number; L: number }; task: string }
   | { kind: 'no_campaign'; failing: string[] }
   | { kind: 'ready'; summary: string };
-
-export const OPS_TASK =
-  'Resale Ops — confirm sellable counts by size and expected listing date tomorrow. Recheck demand when inventory posts.';
-
-export const READY_SUMMARY =
-  'The jackets are visible, they sell quickly, and no matching stock is scheduled. Test a $10 trade-in bonus with eligible past buyers.';
 
 export function isStale(ageMinutes: number | null): boolean {
   return ageMinutes === null || ageMinutes > STALE_AFTER_MINUTES;
 }
 
-/** Guard 1: block outreach if evidence is missing, stale, unmapped or consent is uncertain. */
+/** Block outreach if evidence is missing or stale, or consent is uncertain. */
 export function evidenceBlockers(f: Fixture): Blocker[] {
   const blockers: Blocker[] = [];
-  if (isStale(f.intake.snapshotAgeMinutes)) {
-    blockers.push({
-      code: 'inventory_snapshot',
-      missing: f.intake.snapshotAgeMinutes === null ? 'Intake manifest is missing.' : 'Intake manifest is older than 24 hours.',
-      team: 'Resale Ops',
-    });
+  if (isStale(f.case.demand.snapshotAgeMinutes)) {
+    blockers.push({ code: 'demand_snapshot', missing: 'Storefront demand data is missing or older than 24 hours.', team: 'Data platform' });
   }
-  const catalog = normalizeCatalog(f);
-  if (catalog.unresolved.length > 0) {
-    blockers.push({
-      code: 'size_mapping',
-      missing: `Unresolved size labels: ${catalog.unresolved.join(', ')}.`,
-      team: 'Catalog team',
-    });
-  }
-  if (!f.audience.consentVerified) {
+  if (!f.case.audience.consentVerified) {
     blockers.push({ code: 'consent', missing: 'Marketing consent is unverified for the audience.', team: 'Alder Ridge CRM' });
   }
-  if (isStale(f.audience.snapshotAgeMinutes)) {
-    blockers.push({ code: 'audience_snapshot', missing: 'Brand audience snapshot is missing or stale.', team: 'Alder Ridge CRM' });
+  if (isStale(f.case.audience.snapshotAgeMinutes)) {
+    blockers.push({ code: 'audience_snapshot', missing: 'Customer records snapshot is missing or stale.', team: 'Alder Ridge CRM' });
   }
   return blockers;
 }
 
-/** Guard 2: recommend no campaign if the season is too short or the lift is not positive. */
+/** Recommend no campaign if the season is too short or the best offer does not pay. */
 export function campaignViabilityFailures(f: Fixture): string[] {
   const failing: string[] = [];
   const t = timeline(f);
   if (!t.fits) {
-    failing.push(
-      `Claim, processing and typical sale take ${t.typicalDays} days, but only ${t.sellingDaysRemaining} selling days remain.`,
-    );
+    failing.push(`Sign-up, shipping and a typical sale take ${t.typicalDays} days, but only ${t.sellingDaysRemaining} selling days remain.`);
   }
-  const fc = forecast(f);
-  if (fc.lift <= 0) {
-    failing.push(`Forecast lift over doing nothing is ${fc.lift < 0 ? '−' : ''}$${Math.abs(Math.round(fc.lift))}, which is not positive.`);
-  }
+  const best = forecastPlan(f, { ...defaultPlan(f), testSize: audienceWaterfall(f).available, offers: { b5: { included: false, weight: 1 }, b10: { included: false, weight: 1 }, b20: { included: false, weight: 1 }, [recommendedOffer(f)]: { included: true, weight: 1 } } as Plan['offers'] });
+  if (best.lift <= 0) failing.push(`The best offer’s forecast benefit over doing nothing is ${best.lift < 0 ? '−' : ''}$${Math.abs(best.lift)}, which is not positive.`);
   return failing;
 }
 
-/** Order matters: missing evidence, then supply already on its way, then economics. */
-export function evaluateReadiness(f: Fixture, intake: IntakeChoice): Readiness {
+export function evaluateReadiness(f: Fixture): Readiness {
   const blockers = evidenceBlockers(f);
   if (blockers.length) return { kind: 'blocked', blockers };
-  const scenario = f.intake.scenarios[intake];
-  if (scenario.totalMatching > 0) {
-    return { kind: 'held', units: scenario.totalMatching, bySize: scenario.bySize, task: OPS_TASK };
-  }
   const failing = campaignViabilityFailures(f);
   if (failing.length) return { kind: 'no_campaign', failing };
-  return { kind: 'ready', summary: READY_SUMMARY };
+  return { kind: 'ready', summary: RECOMMENDATION };
+}
+
+/** A plan the brand can be asked to approve. */
+export function planProblems(f: Fixture, plan: Plan): string[] {
+  const problems: string[] = [];
+  if (!includedOffers(plan).length) problems.push('Choose at least one offer.');
+  if (!Object.values(plan.channels).some(Boolean)) problems.push('Choose at least one channel.');
+  const available = audienceWaterfall(f).available;
+  if (plan.testSize <= 0 || plan.testSize > available) problems.push(`Test size must be between 1 and ${available.toLocaleString('en-US')} owners.`);
+  for (const [id, e] of Object.entries(plan.emails)) {
+    if (e && (!e.subject.trim() || !e.body.trim())) problems.push(`The $${id.slice(1)} email needs a subject and a message.`);
+  }
+  return problems;
 }
 
 export interface LaunchContext {
   approvedVersion: number | null;
   proposalVersion: number;
+  approvedMax: number | null;
   sendCount: number;
-  reservations: number;
 }
 
 export type LaunchCheck = { ok: true } | { ok: false; reason: string };
 
-/** Guard 3: launch only an approved, unchanged proposal that has never been sent. */
-export function checkLaunch(f: Fixture, intake: IntakeChoice, ctx: LaunchContext): LaunchCheck {
+/** Launch only an approved, unchanged proposal that has never been sent, within the approved size. */
+export function checkLaunch(f: Fixture, plan: Plan, ctx: LaunchContext): LaunchCheck {
   if (ctx.sendCount > 0) return { ok: false, reason: 'A send is already recorded for this proposal.' };
-  if (ctx.approvedVersion === null) return { ok: false, reason: 'Brand approval is missing.' };
+  if (ctx.approvedVersion === null || ctx.approvedMax === null) return { ok: false, reason: 'Brand approval is missing.' };
   if (ctx.approvedVersion !== ctx.proposalVersion) {
     return { ok: false, reason: `Approval covers v${ctx.approvedVersion}, but the proposal is now v${ctx.proposalVersion}.` };
   }
-  const readiness = evaluateReadiness(f, intake);
+  if (plan.testSize > ctx.approvedMax) return { ok: false, reason: 'The test is larger than the brand approved.' };
+  const problems = planProblems(f, plan);
+  if (problems.length) return { ok: false, reason: problems[0] };
+  const readiness = evaluateReadiness(f);
   if (readiness.kind !== 'ready') return { ok: false, reason: `Pre-launch recheck failed (${readiness.kind}).` };
-  if (ctx.reservations >= f.offer.reservationCap) return { ok: false, reason: 'Reservation cap already reached.' };
+  return { ok: true };
+}
+
+/** Expanding is allowed only while running and only within the brand’s approved maximum. */
+export function checkExpand(contacted: number, approvedMax: number | null, expanded: boolean): LaunchCheck {
+  if (approvedMax === null) return { ok: false, reason: 'Brand approval is missing.' };
+  if (expanded) return { ok: false, reason: 'The test has already been expanded.' };
+  if (contacted >= approvedMax) return { ok: false, reason: 'The test already reaches the approved maximum.' };
   return { ok: true };
 }
 
 export interface ActivitySnapshot {
-  reservations: number;
-  bonusReserved: number;
+  signups: number;
+  signupLimit: number;
+  bonusCommitted: number;
+  maxBonusSpend: number;
   duplicateContacts: number;
   ineligibleSends: number;
-  optOuts: number;
-  contactsAfterOptOut: number;
+  unsubscribed: number;
+  contactsAfterUnsubscribe: number;
 }
 
 export interface Safeguard {
@@ -119,31 +118,32 @@ export interface Safeguard {
   detail: string;
 }
 
-/** Guards 4 and 5: cap handling and pause conditions, evaluated on each daily snapshot. */
-export function monitorActivity(f: Fixture, s: ActivitySnapshot) {
-  const exposure = creditExposure(f);
-  const cap = claimReservations(s.reservations, 0, f.offer.reservationCap);
+/** Pause conditions, evaluated on each daily snapshot. Written in plain language. */
+export function monitorActivity(s: ActivitySnapshot) {
+  const cap = claimSignups(s.signups, 0, s.signupLimit);
   const safeguards: Safeguard[] = [
     {
-      label: 'Reservation cap',
+      label: 'Spend',
+      ok: s.bonusCommitted <= s.maxBonusSpend,
+      detail: `$${s.bonusCommitted.toLocaleString('en-US')} of bonus committed so far, within the $${s.maxBonusSpend.toLocaleString('en-US')} limit.`,
+    },
+    {
+      label: 'Sign-up limit',
       ok: true,
       detail: cap.closed
-        ? `Cap of ${f.offer.reservationCap} reached. New claims closed; confirmed reservations honored.`
-        : `${s.reservations} of ${f.offer.reservationCap} reserved. Claims open.`,
+        ? 'The sign-up limit is reached. New sign-ups are closed and existing ones are honored.'
+        : `${s.signups.toLocaleString('en-US')} of ${s.signupLimit.toLocaleString('en-US')} sign-up spots used.`,
     },
     {
-      label: 'Bonus spend',
-      ok: s.bonusReserved <= exposure.maxExtraCredit,
-      detail: `$${s.bonusReserved} reserved of $${exposure.maxExtraCredit} maximum.`,
+      label: 'Right people only',
+      ok: s.duplicateContacts === 0 && s.ineligibleSends === 0,
+      detail: `${s.duplicateContacts} duplicate and ${s.ineligibleSends} ineligible messages.`,
     },
-    { label: 'Duplicate contacts', ok: s.duplicateContacts === 0, detail: `${s.duplicateContacts} found.` },
-    { label: 'Ineligible sends', ok: s.ineligibleSends === 0, detail: `${s.ineligibleSends} found.` },
     {
-      label: 'Contact after opt-out',
-      ok: s.contactsAfterOptOut === 0,
-      detail: `${s.optOuts} opt-outs, suppressed immediately. ${s.contactsAfterOptOut} contacted after opting out.`,
+      label: 'Unsubscribes',
+      ok: s.contactsAfterUnsubscribe === 0,
+      detail: `${s.unsubscribed} people unsubscribed. They won’t be contacted again.`,
     },
   ];
-  const paused = safeguards.some((g) => !g.ok);
-  return { safeguards, paused, claimsClosed: cap.closed, suppressOptOuts: s.optOuts };
+  return { safeguards, paused: safeguards.some((g) => !g.ok), signupsClosed: cap.closed };
 }

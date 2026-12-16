@@ -36,40 +36,46 @@ async function assertLayout(page: Page, label: string) {
 test('no overlap or clipping at any stage', async ({ page }, info) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('./');
-  const shot = async (name: string) => {
-    await assertLayout(page, name);
+  const shot = async (name: string, check = true) => {
+    if (check) await assertLayout(page, name);
     await page.screenshot({ path: `test-results/screens/${info.project.name}-${name}.png`, fullPage: false });
   };
-  await shot('1-detected');
-  await page.getByRole('button', { name: 'Investigate shortage' }).click();
-  await page.locator('[data-finding="intake"] summary').click();
-  await shot('2-ready');
-  await page.getByRole('radio', { name: '72', exact: true }).check();
-  await shot('3-held');
-  await page.getByRole('radio', { name: '0', exact: true }).check();
-  await page.getByRole('button', { name: 'Review trade-in plan' }).click();
-  await shot('4-review');
-  for (const s of ['Audience', 'Email preview', 'How this was calculated']) await page.locator('details.section > summary', { hasText: s }).click();
-  await assertLayout(page, 'review-expanded');
-  await page.getByRole('button', { name: 'Request brand approval' }).click();
-  await shot('5-pending');
+  const click = (name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' }).click();
+  await shot('0-intro', false);
+  await click('Start the demo');
+  await shot('1-dashboard');
+  await click('Open investigation');
+  await shot('2-investigation');
+  await page.mouse.wheel(0, 700);
+  await shot('2b-investigation-scrolled');
+  await click('Review trade-in plans');
+  await page.locator('.offer-card').filter({ hasText: '$20 bonus' }).getByRole('checkbox').check();
+  await shot('3-plan');
+  await page.mouse.wheel(0, 900);
+  await shot('3b-plan-scrolled');
+  await page.locator('.offer-card').filter({ hasText: '$20 bonus' }).getByRole('checkbox').uncheck();
+  await click('Request brand approval');
+  await shot('4-pending');
   await page.getByRole('checkbox', { name: /audience/ }).check();
   await page.getByRole('checkbox', { name: /offer/ }).check();
-  await page.getByRole('button', { name: 'Approve offer and audience' }).click();
-  await shot('6-approved');
-  await page.getByRole('button', { name: 'Launch simulated test' }).click();
-  await shot('7-running');
-  await page.getByRole('button', { name: 'View day 45 results' }).click();
+  await click('Approve offer and audience');
+  await shot('5-approved');
+  await click(/^Launch test to/);
+  await shot('6-day5');
+  await page.mouse.wheel(0, 700);
+  await shot('6b-day5-scrolled');
+  await click(/^Expand to/);
+  await click('View day 45 results');
   await page.locator('.log summary').click();
-  await shot('8-measured');
+  await shot('7-results');
 });
 
 test('primary action is visible without scrolling on the laptop viewport', async ({ page }, info) => {
   test.skip(info.project.name !== 'laptop', 'laptop layout only');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('./');
-  const steps = ['Investigate shortage', 'Review trade-in plan', 'Request brand approval'];
-  for (const name of steps) {
+  await page.getByRole('button', { name: 'Start the demo' }).click();
+  for (const name of ['Open investigation', 'Review trade-in plans', 'Request brand approval']) {
     const b = page.getByRole('button', { name, exact: true });
     await expect(b).toBeInViewport();
     await b.click();
